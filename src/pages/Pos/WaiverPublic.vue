@@ -1,33 +1,33 @@
 <template>
-  <div class="waiver-page min-vh-100 py-4 px-3 d-flex align-items-center justify-content-center">
+  <div class="waiver-page min-vh-100 py-2 py-sm-4 px-2 px-sm-3 d-flex align-items-start align-items-sm-center justify-content-center">
     <div class="waiver-card card border-0 shadow-lg w-100" style="max-width: 520px; border-radius: 18px; overflow: hidden;">
       <!-- Top Brand Header -->
-      <div class="waiver-header text-center p-4 text-white">
+      <div class="waiver-header text-center p-3 p-sm-4 text-white">
         <div class="bg-white d-inline-block px-3 py-2 rounded-3 mb-2 shadow-sm">
-          <img :src="PlaytopiaLogo" alt="Playtopia" style="height: 34px; object-fit: contain;" />
+          <img :src="PlaytopiaLogo" alt="Playtopia" style="height: 32px; object-fit: contain;" />
         </div>
-        <h5 class="fw-bold mb-1">Form Registrasi &amp; Waiver Bermain</h5>
-        <div class="small opacity-75">Cukup diisi 1 kali saja &middot; Berlaku untuk kunjungan selanjutnya</div>
+        <h5 class="fw-bold mb-0">Form Registrasi &amp; Waiver</h5>
       </div>
 
-      <div class="card-body p-4">
-        <!-- SUCCESS STATE: QR Code & Registration Details -->
+      <div class="card-body p-3 p-sm-4">
+        <!-- SUCCESS STATE -->
         <div v-if="savedWaiver" class="text-center">
-          <div class="badge bg-success-subtle text-success px-3 py-2 rounded-pill mb-2 fw-semibold">
-            ✓ Data Waiver Terdaftar Permanen
-          </div>
-          <h5 class="fw-bold text-dark mb-1">{{ savedWaiver.parent_name }}</h5>
-          <div class="text-muted small mb-3">No. HP / WhatsApp: <strong>{{ savedWaiver.phone }}</strong></div>
+          <h5 class="fw-bold text-success mb-3">Registrasi Berhasil</h5>
 
-          <div class="p-3 bg-light rounded-4 border d-inline-block mb-3">
-            <QrImage :value="savedWaiver.registration_code" :size="180" />
-            <div class="font-monospace fw-bold text-primary mt-2" style="font-size: 18px; letter-spacing: 1px;">
-              {{ savedWaiver.registration_code }}
-            </div>
+          <div v-if="savedWaiver.photo_url" class="mb-2">
+            <img
+              :src="savedWaiver.photo_url"
+              alt="Foto Selfie"
+              class="rounded-circle border border-3 border-primary-subtle shadow-sm"
+              style="width: 88px; height: 88px; object-fit: cover;"
+            />
           </div>
+
+          <h5 class="fw-bold text-dark mb-1">{{ savedWaiver.parent_name }}</h5>
+          <div class="text-muted small mb-3 font-monospace">{{ savedWaiver.phone }}</div>
 
           <div class="text-start bg-light p-3 rounded-3 border mb-3">
-            <div class="small fw-bold text-secondary text-uppercase mb-2">Daftar Nama Anak Terdaftar:</div>
+            <div class="small fw-bold text-secondary text-uppercase mb-2">Daftar Anak:</div>
             <div
               v-for="(ch, idx) in savedWaiver.children"
               :key="idx"
@@ -38,15 +38,15 @@
             </div>
           </div>
 
-          <div class="alert alert-info small text-start py-2 px-3 mb-3">
-            <strong>Petunjuk di Kasir:</strong> Tunjukkan QR Code di atas kepada Kasir, atau cukup sebutkan Nomor HP Anda (<strong>{{ savedWaiver.phone }}</strong>). Nama anak akan otomatis masuk ke tiket &amp; layar Monitor Timer.
+          <div class="text-muted small mb-3">
+            Sebutkan No. HP Anda saat melakukan transaksi di kasir.
           </div>
 
           <div class="d-flex gap-2">
-            <button type="button" class="btn btn-outline-primary w-50 fw-semibold" @click="editCurrentWaiver">
+            <button type="button" class="btn waiver-btn-outline w-50 fw-semibold" @click="editCurrentWaiver">
               Ubah / Tambah Anak
             </button>
-            <button type="button" class="btn btn-primary w-50 fw-semibold" @click="resetForm">
+            <button type="button" class="btn waiver-btn-primary w-50 fw-semibold" @click="resetForm">
               Isi Baru
             </button>
           </div>
@@ -54,24 +54,25 @@
 
         <!-- FORM STATE -->
         <form v-else @submit.prevent="submitWaiver">
-          <!-- Quick Lookup for Returning Parents -->
+          <!-- Quick Lookup -->
           <div class="p-3 rounded-3 bg-light border mb-3">
-            <label class="form-label small fw-bold text-dark mb-1">Sudah Pernah Mengisi Sebelumnya?</label>
+            <label class="form-label small fw-bold text-dark mb-1">Sudah Pernah Mengisi?</label>
             <div class="input-group input-group-sm">
               <input
                 v-model.trim="lookupQuery"
                 type="tel"
+                inputmode="tel"
                 class="form-control"
-                placeholder="Ketik No. HP atau Kode Waiver..."
+                placeholder="Ketik No. HP..."
                 @keyup.enter.prevent="lookupExisting"
               />
               <button
                 type="button"
-                class="btn btn-outline-primary fw-semibold"
+                class="btn waiver-btn-outline fw-semibold px-3"
                 :disabled="lookingUp || !lookupQuery"
                 @click="lookupExisting"
               >
-                {{ lookingUp ? 'Mencari...' : 'Cek Data' }}
+                {{ lookingUp ? '...' : 'Cek' }}
               </button>
             </div>
             <small v-if="lookupMsg" class="d-block mt-1 text-primary fw-medium" style="font-size: 11.5px;">
@@ -96,17 +97,18 @@
           </div>
 
           <div class="row g-2 mb-3">
-            <div class="col-7">
+            <div class="col-12 col-sm-7">
               <label class="form-label small fw-bold text-dark mb-1">Nomor WhatsApp / HP <span class="text-danger">*</span></label>
               <input
                 v-model.trim="form.phone"
                 type="tel"
+                inputmode="tel"
                 class="form-control font-monospace"
                 placeholder="08123456789"
                 required
               />
             </div>
-            <div class="col-5">
+            <div class="col-12 col-sm-5">
               <label class="form-label small fw-bold text-dark mb-1">Email (Opsional)</label>
               <input
                 v-model.trim="form.email"
@@ -125,7 +127,7 @@
               </label>
               <button
                 type="button"
-                class="btn btn-sm btn-outline-primary py-0 px-2 fw-semibold"
+                class="btn btn-sm btn-outline-primary py-1 px-2 fw-semibold"
                 style="font-size: 12px;"
                 @click="addChildRow"
               >
@@ -138,20 +140,21 @@
               :key="index"
               class="d-flex gap-2 align-items-center mb-2"
             >
-              <div class="flex-grow-1">
+              <div class="flex-grow-1" style="min-width: 0;">
                 <input
                   v-model.trim="child.name"
                   type="text"
                   class="form-control"
-                  :placeholder="`Nama Panggilan / Lengkap Anak #${index + 1}`"
+                  :placeholder="`Nama Anak #${index + 1}`"
                   required
                 />
               </div>
-              <div style="width: 105px;">
+              <div style="width: 96px; flex-shrink: 0;">
                 <div class="input-group">
                   <input
                     v-model.number="child.age"
                     type="number"
+                    inputmode="numeric"
                     min="1"
                     max="17"
                     class="form-control text-center px-1"
@@ -162,7 +165,8 @@
               <button
                 v-if="form.children.length > 1"
                 type="button"
-                class="btn btn-outline-danger btn-sm px-2"
+                class="btn btn-outline-danger btn-sm px-2 flex-shrink-0"
+                style="min-height: 38px;"
                 title="Hapus baris"
                 @click="removeChildRow(index)"
               >
@@ -171,14 +175,63 @@
             </div>
           </div>
 
+          <!-- Wajib Lampirkan Foto Selfie Muka -->
+          <div class="mb-3">
+            <label class="form-label small fw-bold text-dark mb-1">
+              Foto Selfie Muka <span class="text-danger">*</span>
+            </label>
+            <input
+              ref="galleryInputRef"
+              type="file"
+              accept="image/*"
+              class="d-none"
+              @change="onGallerySelected"
+            />
+            <div
+              class="p-3 rounded-3 border"
+              :class="form.photo_url ? 'bg-white border-success-subtle' : 'bg-light text-center'"
+              style="border-style: dashed !important;"
+            >
+              <div v-if="form.photo_url" class="d-flex align-items-center justify-content-between gap-3">
+                <div class="d-flex align-items-center gap-3">
+                  <img
+                    :src="form.photo_url"
+                    alt="Preview Selfie"
+                    class="rounded-3 border shadow-sm flex-shrink-0"
+                    style="width: 68px; height: 68px; object-fit: cover;"
+                  />
+                  <div class="fw-semibold text-success small">Foto terlampir</div>
+                </div>
+                <button
+                  type="button"
+                  class="btn waiver-btn-outline btn-sm fw-semibold px-3"
+                  :disabled="photoBusy"
+                  @click="showCameraModal = true"
+                >
+                  {{ photoBusy ? 'Memproses...' : 'Ganti Foto' }}
+                </button>
+              </div>
+              <div v-else>
+                <button
+                  type="button"
+                  class="btn waiver-btn-primary fw-semibold px-4 py-2 w-100"
+                  :disabled="photoBusy"
+                  @click="showCameraModal = true"
+                >
+                  {{ photoBusy ? 'Memproses Foto...' : 'Ambil Foto Selfie' }}
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Peraturan & Checkbox Persetujuan -->
           <div class="p-3 rounded-3 border bg-light mb-3" style="font-size: 12px;">
-            <div class="fw-bold text-dark mb-1">Syarat &amp; Ketentuan Keselamatan Bermain (Waiver):</div>
+            <div class="fw-bold text-dark mb-1">Syarat &amp; Ketentuan Bermain:</div>
             <ul class="mb-2 ps-3 text-secondary" style="line-height: 1.5;">
-              <li>Anak wajib didampingi orang tua/wali dan memakai kaus kaki anti-slip selama di area bermain.</li>
-              <li>Toleransi waktu keluar adalah 10 menit. Kelebihan waktu bermain di atas 10 menit dikenakan biaya tambahan 1 jam.</li>
-              <li>Maksimal izin keluar-masuk (*re-entry*) ke toilet adalah 2 kali per tiket.</li>
-              <li>Orang tua bertanggung jawab penuh atas kesehatan dan keselamatan anak selama bermain di area Playtopia.</li>
+              <li>Anak wajib didampingi orang tua/wali dan memakai kaus kaki anti-slip di area bermain.</li>
+              <li>Toleransi waktu keluar adalah 10 menit; kelebihan di atas 10 menit dikenakan biaya tambahan 1 jam.</li>
+              <li>Maksimal izin keluar-masuk ke toilet adalah 2 kali per tiket.</li>
+              <li>Orang tua bertanggung jawab penuh atas keselamatan anak selama bermain.</li>
             </ul>
 
             <div class="form-check mt-2 pt-2 border-top">
@@ -190,45 +243,80 @@
                 required
               />
               <label class="form-check-label fw-bold text-dark" for="agree-waiver-check" style="cursor: pointer;">
-                Saya telah membaca dan menyetujui seluruh aturan keselamatan bermain di atas.
+                Saya menyetujui syarat &amp; ketentuan bermain di atas.
               </label>
             </div>
           </div>
 
           <button
             type="submit"
-            class="btn btn-primary w-100 py-2 fw-bold shadow-sm"
+            class="btn waiver-btn-primary w-100 py-2 fw-bold shadow-sm"
             style="font-size: 15px; border-radius: 10px;"
-            :disabled="submitting || !form.agreed"
+            :disabled="submitting || photoBusy || !form.agreed || !form.photo_url"
           >
-            {{ submitting ? 'Menyimpan Data...' : 'Simpan & Tampilkan QR Waiver' }}
+            {{ submitting ? 'Menyimpan...' : 'Simpan Data Waiver' }}
           </button>
         </form>
       </div>
     </div>
+
+    <SelfieCameraModal
+      v-model="showCameraModal"
+      @captured="onCameraCaptured"
+      @fallback-gallery="openGalleryPicker"
+    />
   </div>
 </template>
 
 <script setup>
 import { ref, reactive } from 'vue'
 import { api } from '@/utils/posApi'
-import QrImage from '@/components/PosLayout/QrImage.vue'
+import { compressSelfieFile } from '@/utils/photoCompress'
+import SelfieCameraModal from '@/components/PosLayout/SelfieCameraModal.vue'
 import PlaytopiaLogo from '@/assets/playtopia-logo.png'
 
 const savedWaiver = ref(null)
 const submitting = ref(false)
+const photoBusy = ref(false)
+const showCameraModal = ref(false)
 const lookingUp = ref(false)
 const lookupQuery = ref('')
 const lookupMsg = ref('')
 const errorMsg = ref('')
+const galleryInputRef = ref(null)
 
 const form = reactive({
   parent_name: '',
   phone: '',
   email: '',
+  photo_url: '',
   children: [{ name: '', age: 5 }],
   agreed: false
 })
+
+function openGalleryPicker() {
+  galleryInputRef.value?.click()
+}
+
+function onCameraCaptured(dataUrl) {
+  errorMsg.value = ''
+  form.photo_url = dataUrl
+}
+
+async function onGallerySelected(e) {
+  const file = e.target.files?.[0]
+  if (!file) return
+  photoBusy.value = true
+  errorMsg.value = ''
+  try {
+    form.photo_url = await compressSelfieFile(file)
+  } catch (err) {
+    errorMsg.value = err.message || 'Gagal memproses foto dari galeri.'
+  } finally {
+    photoBusy.value = false
+    e.target.value = ''
+  }
+}
 
 function addChildRow() {
   form.children.push({ name: '', age: 5 })
@@ -267,6 +355,7 @@ function editCurrentWaiver() {
   form.parent_name = savedWaiver.value.parent_name || ''
   form.phone = savedWaiver.value.phone || ''
   form.email = savedWaiver.value.email || ''
+  form.photo_url = savedWaiver.value.photo_url || ''
   form.children = Array.isArray(savedWaiver.value.children) && savedWaiver.value.children.length > 0
     ? savedWaiver.value.children.map(c => ({ name: c.name, age: c.age || 5 }))
     : [{ name: '', age: 5 }]
@@ -278,6 +367,7 @@ function resetForm() {
   form.parent_name = ''
   form.phone = ''
   form.email = ''
+  form.photo_url = ''
   form.children = [{ name: '', age: 5 }]
   form.agreed = false
   lookupQuery.value = ''
@@ -288,6 +378,10 @@ function resetForm() {
 
 async function submitWaiver() {
   errorMsg.value = ''
+  if (!form.photo_url) {
+    errorMsg.value = 'Foto selfie muka wajib dilampirkan saat mengisi form waiver.'
+    return
+  }
   submitting.value = true
   try {
     const res = await api('/waivers/public', {
@@ -297,6 +391,7 @@ async function submitWaiver() {
         parent_name: form.parent_name,
         phone: form.phone,
         email: form.email,
+        photo_url: form.photo_url,
         children: form.children,
         agreed: form.agreed
       }
@@ -315,10 +410,60 @@ async function submitWaiver() {
 <style scoped>
 .waiver-page {
   background: linear-gradient(135deg, #e0f2fe 0%, #f0f9ff 50%, #fce7f3 100%);
+  padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
 }
 
 .waiver-header {
   background: linear-gradient(135deg, #00364d 0%, #0284c7 100%);
+}
+
+.waiver-btn-primary {
+  background-color: #0284c7 !important;
+  border-color: #0284c7 !important;
+  color: #ffffff !important;
+  border-radius: 8px;
+}
+
+.waiver-btn-primary:hover:not(:disabled) {
+  background-color: #0369a1 !important;
+  border-color: #0369a1 !important;
+  color: #ffffff !important;
+}
+
+.waiver-btn-primary:disabled {
+  background-color: #94a3b8 !important;
+  border-color: #94a3b8 !important;
+  color: #ffffff !important;
+  opacity: 0.75;
+}
+
+.waiver-btn-outline {
+  background-color: #ffffff !important;
+  border: 1px solid #0284c7 !important;
+  color: #0284c7 !important;
+  border-radius: 8px;
+}
+
+.waiver-btn-outline:hover:not(:disabled) {
+  background-color: #f0f9ff !important;
+  color: #0369a1 !important;
+}
+
+@media (max-width: 575.98px) {
+  .waiver-card {
+    border-radius: 14px !important;
+  }
+
+  .waiver-card :deep(.form-control),
+  .waiver-card :deep(.btn) {
+    font-size: 15px;
+    min-height: 42px;
+  }
+
+  .waiver-card :deep(.btn-sm) {
+    font-size: 13px;
+    min-height: 36px;
+  }
 }
 </style>
 

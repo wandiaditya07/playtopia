@@ -1,7 +1,29 @@
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { pool, sha256 } from '../db_mysql.js';
-import { requireRole } from '../middleware/auth.js';
+import { requireRole, requirePermission } from '../middleware/auth.js';
+import {
+  enrichAndFilterSoftDeletes,
+  markSoftDeleted,
+  restoreSoftDeleted
+} from '../services/softDelete.js';
+import {
+  getBackupConfig,
+  saveBackupConfig,
+  testBackupPath,
+  runDatabaseBackup,
+  listBackupLogs,
+  getBackupLogById
+} from '../services/backup.js';
+import {
+  normalizePhotoData,
+  normalizePhoneKey,
+  savePhotoByPhone,
+  getPhotosByPhones
+} from '../utils/photo.js';
 
 const router = express.Router();
 
@@ -109,10 +131,11 @@ router.get('/dashboard', async (req, res) => {
 // Roles matrix
 router.get('/roles-matrix', async (req, res) => {
   try {
-    const [roles] = await pool.query('SELECT * FROM roles ORDER BY id ASC');
-    const [menus] = await pool.query('SELECT * FROM menus ORDER BY sort_order ASC, id ASC');
+    const includeDeleted = req.query.include_deleted === '1';
+    const [rawRoles] = await pool.query('SELECT * FROM roles ORDER BY id ASC');
+    const [rawMenus] = await pool.query('SELECT * FROM menus ORDER BY sort_order ASC, id ASC');
     const [permissions] = await pool.query('SELECT * FROM role_menu_permissions');
-    const [users] = await pool.query(`
+    const [rawUsers] = await pool.query(`
       SELECT u.id, u.role_id, u.outlet_id, u.name, u.email, u.is_active, u.last_login_at, u.created_at,
              r.name AS role_name, o.name AS outlet_name
       FROM users u
@@ -120,7 +143,15 @@ router.get('/roles-matrix', async (req, res) => {
       LEFT JOIN outlets o ON u.outlet_id = o.id
       ORDER BY u.id ASC
     `);
-    const [outlets] = await pool.query('SELECT id, code, name FROM outlets WHERE is_active = 1 ORDER BY id ASC');
+    const [rawOutlets] = await pool.query('SELECT id, code, name FROM outlets WHERE is_active = 1 ORDER BY id ASC');
+
+    const [roles, menus, users, outlets] = await Promise.all([
+      enrichAndFilterSoftDeletes('roles', rawRoles, { includeDeleted }),
+      enrichAndFilterSoftDeletes('menus', rawMenus, { includeDeleted }),
+      enrichAndFilterSoftDeletes('users', rawUsers, { includeDeleted }),
+      enrichAndFilterSoftDeletes('outlets', rawOutlets, { includeDeleted: false })
+    ]);
+
     res.json({
       success: true,
       data: { roles, menus, permissions, users, outlets }
@@ -131,7 +162,7 @@ router.get('/roles-matrix', async (req, res) => {
 });
 
 // Create role
-router.post('/roles', requireRole('Admin'), async (req, res) => {
+router.post('/roles', requirePermission('roles', 'create'), async (req, res) => {
   const conn = await pool.getConnection();
   try {
     const name = String(req.body?.name || '').trim();
@@ -196,7 +227,7 @@ router.post('/roles', requireRole('Admin'), async (req, res) => {
 });
 
 // Update role
-router.put('/roles/:id', requireRole('Admin'), async (req, res) => {
+router.put('/roles/:id', requirePermission('roles', 'update'), async (req, res) => {
   try {
     const roleId = Number(req.params.id);
     const name = String(req.body?.name || '').trim();
@@ -231,8 +262,8 @@ router.put('/roles/:id', requireRole('Admin'), async (req, res) => {
   }
 });
 
-// Delete role
-router.delete('/roles/:id', requireRole('Admin'), async (req, res) => {
+// Soft Delete role (ERP deleted_at)
+router.delete('/roles/:id', requirePermission('roles', 'delete'), async (req, res) => {
   const conn = await pool.getConnection();
   try {
     const roleId = Number(req.params.id);
@@ -248,12 +279,11 @@ router.delete('/roles/:id', requireRole('Admin'), async (req, res) => {
 
     await conn.beginTransaction();
     await conn.query('UPDATE users SET role_id = ?, updated_at = NOW() WHERE role_id = ?', [fallbackRoleId, roleId]);
-    await conn.query('DELETE FROM role_menu_permissions WHERE role_id = ?', [roleId]);
-    await conn.query('DELETE FROM roles WHERE id = ?', [roleId]);
     await conn.commit();
 
-    await logAudit(req, 'DELETE_ROLE', 'roles', roleId, { name: rows[0].name, fallbackRoleId });
-    res.json({ success: true, message: `Role "${rows[0].name}" berhasil dihapus.` });
+    const meta = await markSoftDeleted('roles', roleId, req, 'UPDATE roles SET is_active = 0, updated_at = NOW() WHERE id = ?', [roleId]);
+    await logAudit(req, 'SOFT_DELETE_ROLE', 'roles', roleId, { name: rows[0].name, fallbackRoleId, deleted_at: meta.deleted_at });
+    res.json({ success: true, message: `Role "${rows[0].name}" berhasil diarsipkan (soft delete).`, data: meta });
   } catch (error) {
     await conn.rollback();
     res.status(500).json({ success: false, message: error.message });
@@ -262,8 +292,19 @@ router.delete('/roles/:id', requireRole('Admin'), async (req, res) => {
   }
 });
 
+router.post('/roles/:id/restore', requirePermission('roles', 'update'), async (req, res) => {
+  try {
+    const roleId = Number(req.params.id);
+    const meta = await restoreSoftDeleted('roles', roleId, req, 'UPDATE roles SET is_active = 1, updated_at = NOW() WHERE id = ?', [roleId]);
+    await logAudit(req, 'RESTORE_ROLE', 'roles', roleId, meta);
+    res.json({ success: true, message: 'Role berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Assign user to role
-router.put('/roles/:id/assign-user', requireRole('Admin'), async (req, res) => {
+router.put('/roles/:id/assign-user', requirePermission('roles', 'update'), async (req, res) => {
   try {
     const roleId = Number(req.params.id);
     const userId = Number(req.body?.user_id);
@@ -295,7 +336,7 @@ router.put('/roles/:id/assign-user', requireRole('Admin'), async (req, res) => {
 });
 
 // Matrix permissions
-router.put('/roles-matrix', requireRole('Admin'), async (req, res) => {
+router.put('/roles-matrix', requirePermission('roles', 'update'), async (req, res) => {
   const conn = await pool.getConnection();
   try {
     const roleId = Number(req.body?.role_id);
@@ -339,7 +380,8 @@ router.put('/roles-matrix', requireRole('Admin'), async (req, res) => {
 // Users
 router.get('/users', async (req, res) => {
   try {
-    const [users] = await pool.query(`
+    const includeDeleted = req.query.include_deleted === '1';
+    const [rawUsers] = await pool.query(`
       SELECT u.id, u.role_id, u.outlet_id, u.name, u.email, u.is_active, u.last_login_at, u.created_at,
              r.name AS role_name, o.name AS outlet_name
       FROM users u
@@ -347,15 +389,20 @@ router.get('/users', async (req, res) => {
       LEFT JOIN outlets o ON u.outlet_id = o.id
       ORDER BY u.id ASC
     `);
-    const [roles] = await pool.query('SELECT id, name, description FROM roles WHERE is_active = 1 ORDER BY id ASC');
-    const [outlets] = await pool.query('SELECT id, code, name FROM outlets WHERE is_active = 1 ORDER BY id ASC');
+    const [rawRoles] = await pool.query('SELECT id, name, description FROM roles WHERE is_active = 1 ORDER BY id ASC');
+    const [rawOutlets] = await pool.query('SELECT id, code, name FROM outlets WHERE is_active = 1 ORDER BY id ASC');
+    const [users, roles, outlets] = await Promise.all([
+      enrichAndFilterSoftDeletes('users', rawUsers, { includeDeleted }),
+      enrichAndFilterSoftDeletes('roles', rawRoles),
+      enrichAndFilterSoftDeletes('outlets', rawOutlets)
+    ]);
     res.json({ success: true, data: { users, roles, outlets } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.post('/users', requireRole('Admin'), async (req, res) => {
+router.post('/users', requirePermission('users', 'create'), async (req, res) => {
   try {
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -385,7 +432,7 @@ router.post('/users', requireRole('Admin'), async (req, res) => {
   }
 });
 
-router.put('/users/:id', requireRole('Admin'), async (req, res) => {
+router.put('/users/:id', requirePermission('users', 'update'), async (req, res) => {
   try {
     const id = Number(req.params.id);
     const name = String(req.body?.name || '').trim();
@@ -420,41 +467,150 @@ router.put('/users/:id', requireRole('Admin'), async (req, res) => {
   }
 });
 
+router.delete('/users/:id', requirePermission('users', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID pengguna tidak valid.' });
+    }
+    if (id === Number(req.user?.id)) {
+      return res.status(400).json({ success: false, message: 'Anda tidak dapat menghapus akun yang sedang login.' });
+    }
+    const meta = await markSoftDeleted('users', id, req, 'UPDATE users SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_USER', 'users', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Pengguna berhasil dinonaktifkan & diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/users/:id/restore', requirePermission('users', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('users', id, req, 'UPDATE users SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_USER', 'users', id, meta);
+    res.json({ success: true, message: 'Akun pengguna berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Menus
 router.get('/menus', async (req, res) => {
   try {
-    const [menus] = await pool.query('SELECT * FROM menus ORDER BY sort_order ASC, id ASC');
+    const includeDeleted = req.query.include_deleted === '1';
+    const [rawMenus] = await pool.query('SELECT * FROM menus ORDER BY sort_order ASC, id ASC');
+    const menus = await enrichAndFilterSoftDeletes('menus', rawMenus, { includeDeleted });
     res.json({ success: true, data: menus });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.put('/menus/:id', requireRole('Admin'), async (req, res) => {
+router.post('/menus', requirePermission('menus', 'create'), async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const label = String(req.body?.label || '').trim();
+    const code = String(req.body?.code || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_');
+    const route = String(req.body?.route || '').trim() || null;
+    const icon = String(req.body?.icon || 'fi flaticon-layers').trim();
+    const isGroup = req.body?.is_group ? 1 : 0;
+    const parentId = isGroup ? null : (Number(req.body?.parent_id) || null);
+    const sortOrder = Number(req.body?.sort_order) || 90;
+
+    if (!label || !code) {
+      return res.status(400).json({ success: false, message: 'Kode dan label menu wajib diisi.' });
+    }
+    const [dup] = await conn.query('SELECT id FROM menus WHERE code = ? LIMIT 1', [code]);
+    if (dup.length > 0) {
+      return res.status(409).json({ success: false, message: `Kode menu "${code}" sudah terdaftar.` });
+    }
+
+    await conn.beginTransaction();
+    const [info] = await conn.query(
+      `INSERT INTO menus (parent_id, code, label, icon, route, sort_order, is_group, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, NOW(), NOW())`,
+      [parentId, code, label, icon, route, sortOrder, isGroup]
+    );
+    const [roles] = await conn.query('SELECT id, name FROM roles');
+    for (const r of roles) {
+      const full = r.name === 'Admin' || r.id === 2 ? 1 : 0;
+      await conn.query(
+        `INSERT INTO role_menu_permissions (role_id, menu_id, can_read, can_create, can_update, can_delete)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [r.id, info.insertId, full, full, full, full]
+      );
+    }
+    await conn.commit();
+    await logAudit(req, 'CREATE_MENU', 'menus', info.insertId, { code, label, route, isGroup, parentId });
+    res.status(201).json({ success: true, message: `Menu "${label}" berhasil ditambahkan!`, data: { id: info.insertId } });
+  } catch (error) {
+    await conn.rollback();
+    res.status(500).json({ success: false, message: error.message });
+  } finally {
+    conn.release();
+  }
+});
+
+router.put('/menus/:id', requirePermission('menus', 'update'), async (req, res) => {
   try {
     const id = Number(req.params.id);
     const label = String(req.body?.label || '').trim();
     const sortOrder = Number(req.body?.sort_order) || 0;
     const isActive = req.body?.is_active ? 1 : 0;
+    const route = req.body?.route !== undefined ? (String(req.body.route || '').trim() || null) : undefined;
 
     if (!Number.isInteger(id) || !label) {
       return res.status(400).json({ success: false, message: 'Label menu wajib diisi.' });
     }
-    await pool.query(
-      'UPDATE menus SET label = ?, sort_order = ?, is_active = ?, updated_at = NOW() WHERE id = ?',
-      [label, sortOrder, isActive, id]
-    );
-    await logAudit(req, 'UPDATE_MENU', 'menus', id, { label, sortOrder, isActive });
+    if (route !== undefined) {
+      await pool.query(
+        'UPDATE menus SET label = ?, route = ?, sort_order = ?, is_active = ?, updated_at = NOW() WHERE id = ?',
+        [label, route, sortOrder, isActive, id]
+      );
+    } else {
+      await pool.query(
+        'UPDATE menus SET label = ?, sort_order = ?, is_active = ?, updated_at = NOW() WHERE id = ?',
+        [label, sortOrder, isActive, id]
+      );
+    }
+    await logAudit(req, 'UPDATE_MENU', 'menus', id, { label, sortOrder, isActive, route });
     res.json({ success: true, message: 'Menu berhasil diperbarui!' });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Catalog
+router.delete('/menus/:id', requirePermission('menus', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID menu tidak valid.' });
+    }
+    const meta = await markSoftDeleted('menus', id, req, 'UPDATE menus SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_MENU', 'menus', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Menu berhasil diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/menus/:id/restore', requirePermission('menus', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('menus', id, req, 'UPDATE menus SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_MENU', 'menus', id, meta);
+    res.json({ success: true, message: 'Menu berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Catalog (Business Units & Products)
 router.get('/catalog', async (req, res) => {
   try {
-    const [products] = await pool.query(`
+    const includeDeleted = req.query.include_deleted === '1';
+    const [rawProducts] = await pool.query(`
       SELECT p.*, p.play_minutes AS duration_minutes, p.tolerance_minutes AS grace_period_minutes,
              bu.code AS unit_code, bu.name AS unit_name
       FROM products p
@@ -462,20 +618,105 @@ router.get('/catalog', async (req, res) => {
       WHERE p.sku <> 'OT-FEE'
       ORDER BY p.business_unit_id ASC, p.base_price ASC
     `);
-    const [units] = await pool.query('SELECT * FROM business_units ORDER BY id ASC');
+    const [rawUnits] = await pool.query('SELECT * FROM business_units ORDER BY id ASC');
+    const [products, units] = await Promise.all([
+      enrichAndFilterSoftDeletes('products', rawProducts, { includeDeleted }),
+      enrichAndFilterSoftDeletes('business_units', rawUnits, { includeDeleted })
+    ]);
     res.json({ success: true, data: { products, units, business_units: units } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.post('/products', requireRole('Admin', 'Client'), async (req, res) => {
+router.post('/business-units', requirePermission(['business_units', 'products'], 'create'), async (req, res) => {
+  try {
+    const code = String(req.body?.code || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    const name = String(req.body?.name || '').trim();
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+
+    if (!code || !name) {
+      return res.status(400).json({ success: false, message: 'Kode dan Nama unit bisnis wajib diisi.' });
+    }
+    const [dup] = await pool.query('SELECT id FROM business_units WHERE UPPER(code) = ? LIMIT 1', [code]);
+    if (dup.length > 0) {
+      return res.status(409).json({ success: false, message: `Kode unit "${code}" sudah terdaftar.` });
+    }
+
+    const [info] = await pool.query(
+      'INSERT INTO business_units (code, name, is_active, created_at, updated_at) VALUES (?, ?, ?, NOW(), NOW())',
+      [code, name, isActive]
+    );
+    await logAudit(req, 'CREATE_BUSINESS_UNIT', 'business_units', info.insertId, { code, name, isActive });
+    res.status(201).json({ success: true, message: `Unit bisnis "${name}" berhasil ditambahkan!`, data: { id: info.insertId } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/business-units/:id', requirePermission(['business_units', 'products'], 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const code = String(req.body?.code || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    const name = String(req.body?.name || '').trim();
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+
+    if (!Number.isInteger(id) || !code || !name) {
+      return res.status(400).json({ success: false, message: 'Data unit bisnis tidak valid.' });
+    }
+    const [dup] = await pool.query('SELECT id FROM business_units WHERE UPPER(code) = ? AND id <> ? LIMIT 1', [code, id]);
+    if (dup.length > 0) {
+      return res.status(409).json({ success: false, message: `Kode unit "${code}" sudah digunakan.` });
+    }
+
+    await pool.query(
+      'UPDATE business_units SET code = ?, name = ?, is_active = ?, updated_at = NOW() WHERE id = ?',
+      [code, name, isActive, id]
+    );
+    await logAudit(req, 'UPDATE_BUSINESS_UNIT', 'business_units', id, { code, name, isActive });
+    res.json({ success: true, message: 'Unit bisnis berhasil diperbarui!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/business-units/:id', requirePermission(['business_units', 'products'], 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID unit bisnis tidak valid.' });
+    }
+    const meta = await markSoftDeleted('business_units', id, req, 'UPDATE business_units SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_BUSINESS_UNIT', 'business_units', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Unit bisnis berhasil diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/business-units/:id/restore', requirePermission(['business_units', 'products'], 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('business_units', id, req, 'UPDATE business_units SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_BUSINESS_UNIT', 'business_units', id, meta);
+    res.json({ success: true, message: 'Unit bisnis berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/products', requirePermission('products', 'create'), async (req, res) => {
   try {
     const category = String(req.body?.category || 'PLAYGROUND').toUpperCase();
-    const unitId = Number(req.body?.business_unit_id) || (category === 'CAFE' ? 5 : 1);
-    const sku = String(req.body?.sku || `${category === 'CAFE' ? 'CF' : 'PG'}-${Date.now().toString().slice(-4)}`).trim().toUpperCase();
-    const name = String(req.body?.name || '').trim();
+    let unitId = Number(req.body?.business_unit_id) || 0;
+    if (!unitId) {
+      const [buRows] = await pool.query('SELECT id FROM business_units WHERE UPPER(code) = ? LIMIT 1', [category]);
+      unitId = buRows[0]?.id || (category === 'CAFE' ? 5 : 1);
+    }
     const productType = String(req.body?.product_type || (category === 'CAFE' ? 'fnb' : 'ticket'));
+    const skuPrefix = category.slice(0, 2) || (productType === 'fnb' ? 'CF' : 'PG');
+    const sku = String(req.body?.sku || `${skuPrefix}-${Date.now().toString().slice(-4)}`).trim().toUpperCase();
+    const name = String(req.body?.name || '').trim();
     const basePrice = Number(req.body?.base_price);
     const isOpenPlay = req.body?.is_open_play ? 1 : 0;
     const playMinutes = isOpenPlay || productType === 'fnb' ? null : (Number(req.body?.play_minutes || req.body?.duration_minutes) || 60);
@@ -491,30 +732,79 @@ router.post('/products', requireRole('Admin', 'Client'), async (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW(), NOW())`,
       [unitId, sku, name, productType, basePrice, playMinutes, isOpenPlay, productType === 'fnb' ? 0 : 1, productType === 'fnb' ? 0 : 1, maxReentry, toleranceMinutes]
     );
-    await logAudit(req, 'CREATE_PRODUCT', 'products', info.insertId, { sku, name, basePrice });
+    await logAudit(req, 'CREATE_PRODUCT', 'products', info.insertId, { sku, name, unitId, productType, basePrice });
     res.status(201).json({ success: true, message: 'Produk baru berhasil ditambahkan!', data: { id: info.insertId } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.put('/products/:id', requireRole('Admin', 'Client'), async (req, res) => {
+router.put('/products/:id', requirePermission('products', 'update'), async (req, res) => {
   try {
     const id = Number(req.params.id);
     const name = String(req.body?.name || '').trim();
     const basePrice = Number(req.body?.base_price);
-    const isActive = req.body?.is_active ? 1 : 0;
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
 
     if (!Number.isInteger(id) || !name || !Number.isFinite(basePrice) || basePrice < 0) {
       return res.status(400).json({ success: false, message: 'Nama dan harga produk wajib valid.' });
     }
 
+    const [existingRows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [id]);
+    if (existingRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Produk tidak ditemukan.' });
+    }
+    const existing = existingRows[0];
+    const unitId = Number(req.body?.business_unit_id) || existing.business_unit_id;
+    const productType = String(req.body?.product_type || existing.product_type || 'ticket');
+    const isOpenPlay = req.body?.is_open_play !== undefined ? (req.body.is_open_play ? 1 : 0) : existing.is_open_play;
+    const playMinutes = isOpenPlay || productType === 'fnb'
+      ? null
+      : (Number(req.body?.play_minutes || req.body?.duration_minutes) || existing.play_minutes || 60);
+    const maxReentry = productType === 'fnb'
+      ? 0
+      : (req.body?.max_reentry !== undefined ? Number(req.body.max_reentry) : existing.max_reentry);
+    const toleranceMinutes = productType === 'fnb'
+      ? 0
+      : ((req.body?.tolerance_minutes ?? req.body?.grace_period_minutes) !== undefined
+        ? Number(req.body?.tolerance_minutes ?? req.body?.grace_period_minutes)
+        : existing.tolerance_minutes);
+
     await pool.query(
-      'UPDATE products SET name = ?, base_price = ?, is_active = ?, updated_at = NOW() WHERE id = ?',
-      [name, basePrice, isActive, id]
+      `UPDATE products
+       SET business_unit_id = ?, name = ?, product_type = ?, base_price = ?,
+           play_minutes = ?, is_open_play = ?, covers_children = ?, covers_companions = ?,
+           max_reentry = ?, tolerance_minutes = ?, is_active = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [unitId, name, productType, basePrice, playMinutes, isOpenPlay, productType === 'fnb' ? 0 : 1, productType === 'fnb' ? 0 : 1, maxReentry, toleranceMinutes, isActive, id]
     );
-    await logAudit(req, 'UPDATE_PRODUCT', 'products', id, { name, basePrice, isActive });
+    await logAudit(req, 'UPDATE_PRODUCT', 'products', id, { unitId, name, productType, basePrice, isActive });
     res.json({ success: true, message: 'Produk berhasil diperbarui!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/products/:id', requirePermission('products', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID produk tidak valid.' });
+    }
+    const meta = await markSoftDeleted('products', id, req, 'UPDATE products SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_PRODUCT', 'products', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Produk berhasil diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/products/:id/restore', requirePermission('products', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('products', id, req, 'UPDATE products SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_PRODUCT', 'products', id, meta);
+    res.json({ success: true, message: 'Produk berhasil dipulihkan!', data: meta });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -553,7 +843,8 @@ function parseWaiverRowChildren(row) {
 // Members & Promo
 router.get('/members-promo', async (req, res) => {
   try {
-    const [members] = await pool.query(`
+    const includeDeleted = req.query.include_deleted === '1';
+    const [rawMembers] = await pool.query(`
       SELECT m.*, m.name AS full_name, m.balance AS wallet_balance,
              COALESCE(m.expires_on, DATE(DATE_ADD(m.created_at, INTERVAL 3 MONTH))) AS expires_on,
              mc.card_uid, mc.status AS card_status,
@@ -566,6 +857,7 @@ router.get('/members-promo', async (req, res) => {
       LEFT JOIN membership_plans p ON m.plan_id = p.id
       ORDER BY m.id DESC
     `);
+    const members = await enrichAndFilterSoftDeletes('members', rawMembers, { includeDeleted });
     const [waiverRows] = await pool.query('SELECT * FROM online_registrations ORDER BY id DESC');
     const waiverByPhone = new Map();
     for (const w of waiverRows) {
@@ -574,10 +866,12 @@ router.get('/members-promo', async (req, res) => {
         waiverByPhone.set(ph, w);
       }
     }
+    const photoMap = await getPhotosByPhones(pool, members.map(m => m.phone));
     for (const m of members) {
       const w = waiverByPhone.get(String(m.phone || '').trim());
       m.children = w ? parseWaiverRowChildren(w) : [];
       m.waiver_code = w ? w.registration_code : null;
+      m.photo_url = photoMap.get(normalizePhoneKey(m.phone)) || '';
     }
 
     const [cards] = await pool.query(`
@@ -589,7 +883,7 @@ router.get('/members-promo', async (req, res) => {
       LEFT JOIN membership_plans p ON m.plan_id = p.id
       ORDER BY mc.id DESC
     `);
-    const [plans] = await pool.query(`
+    const [rawPlans] = await pool.query(`
       SELECT *, valid_days AS duration_days,
         CASE
           WHEN valid_days >= 365 THEN 'Sepuasnya (VIP)'
@@ -600,19 +894,24 @@ router.get('/members-promo', async (req, res) => {
       FROM membership_plans
       ORDER BY price ASC
     `);
-    const [vouchers] = await pool.query('SELECT *, min_purchase AS min_order_amount, usage_limit AS quota FROM vouchers ORDER BY id DESC');
+    const [rawVouchers] = await pool.query('SELECT *, min_purchase AS min_order_amount, usage_limit AS quota FROM vouchers ORDER BY id DESC');
+    const [plans, vouchers] = await Promise.all([
+      enrichAndFilterSoftDeletes('membership_plans', rawPlans, { includeDeleted }),
+      enrichAndFilterSoftDeletes('vouchers', rawVouchers, { includeDeleted })
+    ]);
     res.json({ success: true, data: { members, cards, plans, vouchers } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.post('/members', async (req, res) => {
+router.post('/members', requirePermission('members', 'create'), async (req, res) => {
   const conn = await pool.getConnection();
   try {
     const name = String(req.body?.name || req.body?.full_name || '').trim();
     const phone = String(req.body?.phone || '').trim();
     const email = String(req.body?.email || '').trim() || null;
+    const incomingPhoto = normalizePhotoData(req.body?.photo_url || req.body?.photo_data);
     const cardUid = String(req.body?.card_uid || '').trim();
     const initialBalance = Math.max(0, Number(req.body?.initial_balance) || 0);
     const rawChildren = Array.isArray(req.body?.children) ? req.body.children : [];
@@ -628,12 +927,21 @@ router.post('/members', async (req, res) => {
     }
 
     await conn.beginTransaction();
+    const [existingWaiver] = await conn.query(
+      'SELECT id FROM online_registrations WHERE phone = ? ORDER BY id DESC LIMIT 1',
+      [phone]
+    );
+
     const code = 'MBR-' + Date.now().toString().slice(-6);
     const [mInfo] = await conn.query(
       `INSERT INTO members (member_code, name, phone, email, registered_outlet_id, expires_on, balance, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, DATE_ADD(CURDATE(), INTERVAL 3 MONTH), ?, 'active', NOW(), NOW())`,
       [code, name, phone, email, req.user?.outlet_id || 1, initialBalance]
     );
+
+    if (incomingPhoto) {
+      await savePhotoByPhone(conn, phone, incomingPhoto);
+    }
 
     if (cardUid) {
       await conn.query(
@@ -645,10 +953,6 @@ router.post('/members', async (req, res) => {
 
     if (cleanChildren.length > 0) {
       const encodedGuest = encodeMemberWithChildren(name, cleanChildren);
-      const [existingWaiver] = await conn.query(
-        'SELECT id FROM online_registrations WHERE phone = ? ORDER BY id DESC LIMIT 1',
-        [phone]
-      );
       if (existingWaiver.length > 0) {
         await conn.query(
           'UPDATE online_registrations SET guest_name = ?, email = ?, children_count = ?, updated_at = NOW() WHERE id = ?',
@@ -800,7 +1104,7 @@ router.post('/member-cards', async (req, res) => {
 });
 
 // Membership Plans CRUD
-router.post('/membership-plans', async (req, res) => {
+router.post('/membership-plans', requirePermission('membership_plans', 'create'), async (req, res) => {
   try {
     const name = String(req.body?.name || '').trim();
     const price = Number(req.body?.price);
@@ -824,7 +1128,7 @@ router.post('/membership-plans', async (req, res) => {
   }
 });
 
-router.put('/membership-plans/:id', async (req, res) => {
+router.put('/membership-plans/:id', requirePermission('membership_plans', 'update'), async (req, res) => {
   try {
     const id = Number(req.params.id);
     const name = String(req.body?.name || '').trim();
@@ -850,21 +1154,32 @@ router.put('/membership-plans/:id', async (req, res) => {
   }
 });
 
-router.delete('/membership-plans/:id', async (req, res) => {
+router.delete('/membership-plans/:id', requirePermission('membership_plans', 'delete'), async (req, res) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) {
       return res.status(400).json({ success: false, message: 'ID paket membership tidak valid.' });
     }
-    await pool.query('DELETE FROM membership_plans WHERE id = ?', [id]);
-    await logAudit(req, 'DELETE_MEMBERSHIP_PLAN', 'membership_plans', id);
-    res.json({ success: true, message: 'Paket membership berhasil dihapus!' });
+    const meta = await markSoftDeleted('membership_plans', id, req, 'UPDATE membership_plans SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_MEMBERSHIP_PLAN', 'membership_plans', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Paket membership berhasil diarsipkan (soft delete).', data: meta });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.post('/vouchers', requireRole('Admin', 'Client'), async (req, res) => {
+router.post('/membership-plans/:id/restore', requirePermission('membership_plans', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('membership_plans', id, req, 'UPDATE membership_plans SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_MEMBERSHIP_PLAN', 'membership_plans', id, meta);
+    res.json({ success: true, message: 'Paket membership berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/vouchers', requirePermission('vouchers', 'create'), async (req, res) => {
   try {
     const code = String(req.body?.code || '').trim().toUpperCase();
     const name = String(req.body?.name || '').trim();
@@ -892,23 +1207,123 @@ router.post('/vouchers', requireRole('Admin', 'Client'), async (req, res) => {
   }
 });
 
+router.put('/vouchers/:id', requirePermission('vouchers', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const name = String(req.body?.name || '').trim();
+    const discountType = req.body?.discount_type === 'fixed' ? 'fixed' : 'percent';
+    const discountValue = Number(req.body?.discount_value);
+    const minPurchase = Math.max(0, Number(req.body?.min_purchase) || 0);
+    const usageLimit = Math.max(1, Number(req.body?.usage_limit) || 100);
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+
+    if (!Number.isInteger(id) || !code || !name || !Number.isFinite(discountValue) || discountValue <= 0) {
+      return res.status(400).json({ success: false, message: 'Data voucher tidak valid.' });
+    }
+    await pool.query(
+      `UPDATE vouchers
+       SET code = ?, name = ?, discount_type = ?, discount_value = ?, min_purchase = ?, usage_limit = ?, is_active = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [code, name, discountType, discountValue, minPurchase, usageLimit, isActive, id]
+    );
+    await logAudit(req, 'UPDATE_VOUCHER', 'vouchers', id, { code, name, discountType, discountValue, isActive });
+    res.json({ success: true, message: 'Voucher berhasil diperbarui!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/vouchers/:id', requirePermission('vouchers', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID voucher tidak valid.' });
+    }
+    const meta = await markSoftDeleted('vouchers', id, req, 'UPDATE vouchers SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_VOUCHER', 'vouchers', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Voucher berhasil diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/vouchers/:id/restore', requirePermission('vouchers', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('vouchers', id, req, 'UPDATE vouchers SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_VOUCHER', 'vouchers', id, meta);
+    res.json({ success: true, message: 'Voucher berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/members/:id', requirePermission('members', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const name = String(req.body?.name || req.body?.full_name || '').trim();
+    const phone = String(req.body?.phone || '').trim();
+    const email = String(req.body?.email || '').trim() || null;
+    const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
+    if (!Number.isInteger(id) || !name || !phone) {
+      return res.status(400).json({ success: false, message: 'Nama dan No. HP member wajib valid.' });
+    }
+    await pool.query(
+      'UPDATE members SET name = ?, phone = ?, email = ?, status = ?, updated_at = NOW() WHERE id = ?',
+      [name, phone, email, status, id]
+    );
+    await logAudit(req, 'UPDATE_MEMBER', 'members', id, { name, phone, status });
+    res.json({ success: true, message: 'Data member berhasil diperbarui!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/members/:id', requirePermission('members', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID member tidak valid.' });
+    }
+    const meta = await markSoftDeleted('members', id, req, "UPDATE members SET status = 'inactive', updated_at = NOW() WHERE id = ?", [id]);
+    await logAudit(req, 'SOFT_DELETE_MEMBER', 'members', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Data member berhasil diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/members/:id/restore', requirePermission('members', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('members', id, req, "UPDATE members SET status = 'active', updated_at = NOW() WHERE id = ?", [id]);
+    await logAudit(req, 'RESTORE_MEMBER', 'members', id, meta);
+    res.json({ success: true, message: 'Data member berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Bookings
 router.get('/bookings', async (req, res) => {
   try {
-    const [bookings] = await pool.query(`
+    const includeDeleted = req.query.include_deleted === '1';
+    const [rawBookings] = await pool.query(`
       SELECT b.*, b.booking_no AS booking_code, b.contact_name AS customer_name, b.contact_phone AS customer_phone,
              b.event_date AS booking_date, b.pax_count AS guest_count, b.deposit_amount AS total, p.name AS package_name
       FROM bookings b
       LEFT JOIN products p ON b.package_product_id = p.id
       ORDER BY b.event_date DESC, b.id DESC LIMIT 50
     `);
+    const bookings = await enrichAndFilterSoftDeletes('bookings', rawBookings, { includeDeleted });
     res.json({ success: true, data: bookings });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.post('/bookings', async (req, res) => {
+router.post('/bookings', requirePermission('bookings', 'create'), async (req, res) => {
   try {
     const contactName = String(req.body?.contact_name || req.body?.customer_name || '').trim();
     const contactPhone = String(req.body?.contact_phone || req.body?.customer_phone || '').trim();
@@ -922,12 +1337,64 @@ router.post('/bookings', async (req, res) => {
     }
 
     const bookingNo = 'BKG-' + Date.now().toString().slice(-6);
-    await pool.query(
+    const [bInfo] = await pool.query(
       `INSERT INTO bookings (booking_no, outlet_id, booking_type, contact_name, contact_phone, event_date, start_time, end_time, pax_count, celebrant_name, status, deposit_amount, created_by, created_at, updated_at)
        VALUES (?, 1, 'birthday', ?, ?, ?, '10:00:00', '13:00:00', ?, ?, 'confirmed', ?, ?, NOW(), NOW())`,
       [bookingNo, contactName, contactPhone, eventDate, paxCount, celebrantName, depositAmount, req.user.id]
     );
+    await logAudit(req, 'CREATE_BOOKING', 'bookings', bInfo.insertId, { bookingNo, contactName, eventDate });
     res.status(201).json({ success: true, message: `Booking #${bookingNo} berhasil dijadwalkan!` });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/bookings/:id', requirePermission('bookings', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const contactName = String(req.body?.contact_name || req.body?.customer_name || '').trim();
+    const contactPhone = String(req.body?.contact_phone || req.body?.customer_phone || '').trim();
+    const eventDate = String(req.body?.event_date || req.body?.booking_date || '').trim();
+    const paxCount = Math.max(1, Number(req.body?.pax_count || req.body?.guest_count) || 10);
+    const depositAmount = Math.max(0, Number(req.body?.deposit_amount || req.body?.total) || 0);
+    const status = String(req.body?.status || 'confirmed').toLowerCase();
+
+    if (!Number.isInteger(id) || !contactName || !contactPhone || !eventDate) {
+      return res.status(400).json({ success: false, message: 'Data booking tidak valid.' });
+    }
+    await pool.query(
+      `UPDATE bookings
+       SET contact_name = ?, contact_phone = ?, event_date = ?, pax_count = ?, deposit_amount = ?, status = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [contactName, contactPhone, eventDate, paxCount, depositAmount, status, id]
+    );
+    await logAudit(req, 'UPDATE_BOOKING', 'bookings', id, { contactName, eventDate, status });
+    res.json({ success: true, message: 'Jadwal booking berhasil diperbarui!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/bookings/:id', requirePermission('bookings', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID booking tidak valid.' });
+    }
+    const meta = await markSoftDeleted('bookings', id, req, "UPDATE bookings SET status = 'cancelled', updated_at = NOW() WHERE id = ?", [id]);
+    await logAudit(req, 'SOFT_DELETE_BOOKING', 'bookings', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Jadwal booking berhasil dibatalkan & diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/bookings/:id/restore', requirePermission('bookings', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('bookings', id, req, "UPDATE bookings SET status = 'confirmed', updated_at = NOW() WHERE id = ?", [id]);
+    await logAudit(req, 'RESTORE_BOOKING', 'bookings', id, meta);
+    res.json({ success: true, message: 'Jadwal booking berhasil dipulihkan!', data: meta });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -999,9 +1466,22 @@ router.get('/item-sales', async (req, res) => {
 // System data
 router.get('/system-data', async (req, res) => {
   try {
-    const [outlets] = await pool.query('SELECT * FROM outlets ORDER BY id ASC');
-    const [gates] = await pool.query('SELECT id, outlet_id, code, name, direction, is_active, last_seen_at AS last_heartbeat_at, created_at FROM gates ORDER BY id ASC');
-    const [settings] = await pool.query('SELECT *, setting_key AS key_name, setting_value AS value_json FROM settings ORDER BY id ASC');
+    const includeDeleted = req.query.include_deleted === '1';
+    const [rawOutlets] = await pool.query('SELECT * FROM outlets ORDER BY id ASC');
+    const [rawGates] = await pool.query(`
+      SELECT id, outlet_id, code, name, direction, is_active, last_seen_at AS last_heartbeat_at, created_at,
+             CASE WHEN api_key_hash IS NOT NULL AND api_key_hash <> '' THEN 1 ELSE 0 END AS has_api_key,
+             CASE WHEN is_active = 1 AND last_seen_at IS NOT NULL AND last_seen_at >= DATE_SUB(NOW(), INTERVAL 3 MINUTE) THEN 1 ELSE 0 END AS is_online
+      FROM gates
+      ORDER BY id ASC
+    `);
+    const [outlets, gates] = await Promise.all([
+      enrichAndFilterSoftDeletes('outlets', rawOutlets, { includeDeleted }),
+      enrichAndFilterSoftDeletes('gates', rawGates, { includeDeleted })
+    ]);
+    const [settings] = await pool.query(
+      "SELECT *, setting_key AS key_name, setting_value AS value_json FROM settings WHERE setting_key NOT LIKE 'photo:%' AND setting_key NOT LIKE 'soft_deletes:%' AND setting_key <> 'backup_config' ORDER BY id ASC"
+    );
     const [auditLogs] = await pool.query(`
       SELECT al.*, u.name AS user_name, u.email AS user_email
       FROM audit_logs al
@@ -1019,10 +1499,18 @@ router.get('/system-data', async (req, res) => {
   }
 });
 
-router.put('/settings', requireRole('Admin', 'Client'), async (req, res) => {
+router.put('/settings', requirePermission('settings', 'update'), async (req, res) => {
   try {
     if (req.body?.key_name) {
-      await pool.query('UPDATE settings SET setting_value = ?, updated_at = NOW() WHERE setting_key = ?', [String(req.body.value_json ?? ''), String(req.body.key_name)]);
+      const key = String(req.body.key_name).trim();
+      const val = String(req.body.value_json ?? '');
+      await pool.query(
+        `INSERT INTO settings (setting_key, setting_value, created_at, updated_at)
+         VALUES (?, ?, NOW(), NOW())
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = NOW()`,
+        [key, val]
+      );
+      await logAudit(req, 'UPDATE_SETTINGS', 'settings', 0, { key, val });
       return res.json({ success: true, message: 'Pengaturan berhasil disimpan!' });
     }
     const items = req.body?.settings;
@@ -1034,6 +1522,286 @@ router.put('/settings', requireRole('Admin', 'Client'), async (req, res) => {
     }
     await logAudit(req, 'UPDATE_SETTINGS', 'settings', 0, items);
     res.json({ success: true, message: 'Pengaturan operasional berhasil disimpan!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Runtime flags untuk Kasir, Simulator & Pengaturan Operasional (bisa dibaca semua role terautentikasi)
+router.get('/runtime-config', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      "SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('payment_qris_mode', 'enable_time_simulator')"
+    );
+    const map = Object.fromEntries(rows.map(r => [r.setting_key, r.setting_value]));
+    res.json({
+      success: true,
+      data: {
+        payment_qris_mode: String(map.payment_qris_mode || 'static').toLowerCase() === 'sandbox' ? 'sandbox' : 'static',
+        enable_time_simulator: String(map.enable_time_simulator ?? 'true').toLowerCase() !== 'false'
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Outlets CRUD (/app/system/outlets)
+router.post('/outlets', requirePermission('outlets', 'create'), async (req, res) => {
+  try {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const name = String(req.body?.name || '').trim();
+    const address = String(req.body?.address || '').trim();
+    const city = String(req.body?.city || '').trim();
+    const phone = String(req.body?.phone || '').trim();
+    const timezone = String(req.body?.timezone || 'Asia/Jakarta').trim();
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+
+    if (!code || !name) {
+      return res.status(400).json({ success: false, message: 'Kode dan Nama cabang outlet wajib diisi.' });
+    }
+
+    const [info] = await pool.query(
+      `INSERT INTO outlets (code, name, address, city, phone, timezone, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [code, name, address, city, phone, timezone, isActive]
+    );
+    await logAudit(req, 'CREATE_OUTLET', 'outlets', info.insertId, { code, name, city });
+    res.status(201).json({ success: true, message: 'Cabang outlet baru berhasil ditambahkan!', data: { id: info.insertId } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/outlets/:id', requirePermission('outlets', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const name = String(req.body?.name || '').trim();
+    const address = String(req.body?.address || '').trim();
+    const city = String(req.body?.city || '').trim();
+    const phone = String(req.body?.phone || '').trim();
+    const timezone = String(req.body?.timezone || 'Asia/Jakarta').trim();
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+
+    if (!Number.isInteger(id) || !code || !name) {
+      return res.status(400).json({ success: false, message: 'Data cabang outlet tidak lengkap/valid.' });
+    }
+
+    await pool.query(
+      `UPDATE outlets
+       SET code = ?, name = ?, address = ?, city = ?, phone = ?, timezone = ?, is_active = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [code, name, address, city, phone, timezone, isActive, id]
+    );
+    await logAudit(req, 'UPDATE_OUTLET', 'outlets', id, { code, name, city, isActive });
+    res.json({ success: true, message: 'Data cabang outlet berhasil diperbarui!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/outlets/:id', requirePermission('outlets', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID outlet tidak valid.' });
+    }
+    if (id === 1) {
+      return res.status(400).json({ success: false, message: 'Cabang utama (#1) tidak dapat dihapus.' });
+    }
+    const meta = await markSoftDeleted('outlets', id, req, 'UPDATE outlets SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_OUTLET', 'outlets', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Cabang outlet berhasil diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/outlets/:id/restore', requirePermission('outlets', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('outlets', id, req, 'UPDATE outlets SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_OUTLET', 'outlets', id, meta);
+    res.json({ success: true, message: 'Cabang outlet berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Gates CRUD & Vendor API Key (/app/gates)
+router.post('/gates', requirePermission('gates', 'create'), async (req, res) => {
+  try {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const name = String(req.body?.name || '').trim();
+    const direction = String(req.body?.direction || 'IN').toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    const outletId = Number(req.body?.outlet_id) || 1;
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+
+    if (!code || !name) {
+      return res.status(400).json({ success: false, message: 'Kode dan nama perangkat gate wajib diisi.' });
+    }
+
+    const plainKey = `ptg_${crypto.randomBytes(16).toString('hex')}`;
+    const [info] = await pool.query(
+      `INSERT INTO gates (outlet_id, code, name, direction, api_key_hash, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [outletId, code, name, direction, sha256(plainKey), isActive]
+    );
+    await logAudit(req, 'CREATE_GATE', 'gates', info.insertId, { code, name, direction });
+    res.status(201).json({
+      success: true,
+      message: 'Perangkat gate berhasil ditambahkan! Simpan API Key di bawah untuk konfigurasi mesin.',
+      data: { id: info.insertId, code, name, direction, api_key: plainKey }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/gates/:id', requirePermission('gates', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const name = String(req.body?.name || '').trim();
+    const direction = String(req.body?.direction || 'IN').toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    const isActive = req.body?.is_active === false || req.body?.is_active === 0 ? 0 : 1;
+
+    if (!Number.isInteger(id) || !code || !name) {
+      return res.status(400).json({ success: false, message: 'Data perangkat gate tidak valid.' });
+    }
+
+    await pool.query(
+      `UPDATE gates
+       SET code = ?, name = ?, direction = ?, is_active = ?, updated_at = NOW()
+       WHERE id = ?`,
+      [code, name, direction, isActive, id]
+    );
+    await logAudit(req, 'UPDATE_GATE', 'gates', id, { code, name, direction, isActive });
+    res.json({ success: true, message: 'Data perangkat gate berhasil diperbarui!' });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/gates/:id', requirePermission('gates', 'delete'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID gate tidak valid.' });
+    }
+    const meta = await markSoftDeleted('gates', id, req, 'UPDATE gates SET is_active = 0, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'SOFT_DELETE_GATE', 'gates', id, { deleted_at: meta.deleted_at });
+    res.json({ success: true, message: 'Perangkat gate berhasil diarsipkan (soft delete).', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/gates/:id/restore', requirePermission('gates', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const meta = await restoreSoftDeleted('gates', id, req, 'UPDATE gates SET is_active = 1, updated_at = NOW() WHERE id = ?', [id]);
+    await logAudit(req, 'RESTORE_GATE', 'gates', id, meta);
+    res.json({ success: true, message: 'Perangkat gate berhasil dipulihkan!', data: meta });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/gates/:id/regenerate-key', requirePermission('gates', 'update'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) {
+      return res.status(400).json({ success: false, message: 'ID gate tidak valid.' });
+    }
+    const [rows] = await pool.query('SELECT id, code, name FROM gates WHERE id = ? LIMIT 1', [id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Perangkat gate tidak ditemukan.' });
+    }
+
+    const plainKey = `ptg_${crypto.randomBytes(16).toString('hex')}`;
+    await pool.query('UPDATE gates SET api_key_hash = ?, updated_at = NOW() WHERE id = ?', [sha256(plainKey), id]);
+    await logAudit(req, 'REGENERATE_GATE_KEY', 'gates', id, { code: rows[0].code });
+    res.json({
+      success: true,
+      message: `API Key baru untuk ${rows[0].code} berhasil dibuat!`,
+      data: { id, code: rows[0].code, name: rows[0].name, api_key: plainKey }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Backup Database (/app/reports/backups)
+router.get('/backups', requirePermission('backups', 'read'), async (req, res) => {
+  try {
+    const [config, logs] = await Promise.all([getBackupConfig(), listBackupLogs(30)]);
+    res.json({
+      success: true,
+      data: {
+        config,
+        logs,
+        smtp_configured: Boolean(process.env.SMTP_USER && process.env.SMTP_PASS)
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/backups/config', requirePermission('backups', 'update'), async (req, res) => {
+  try {
+    const cfg = await saveBackupConfig(req.body || {});
+    await logAudit(req, 'UPDATE_BACKUP_CONFIG', 'settings', 0, cfg);
+    res.json({ success: true, message: 'Konfigurasi backup database berhasil disimpan!', data: cfg });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/backups/test-path', requirePermission('backups', 'update'), async (req, res) => {
+  try {
+    const result = testBackupPath(req.body?.target_dir);
+    res.json({
+      success: true,
+      message: `Folder "${result.resolved_path}" siap digunakan dan dapat ditulisi (writable).`,
+      data: result
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: `Folder tidak dapat diakses atau ditulisi: ${error.message}`
+    });
+  }
+});
+
+router.post('/backups/run', requirePermission('backups', 'create'), async (req, res) => {
+  try {
+    const sendEmailFlag = req.body?.send_email !== undefined ? Boolean(req.body.send_email) : null;
+    const result = await runDatabaseBackup({ trigger: 'manual', sendEmailOverride: sendEmailFlag });
+    await logAudit(req, 'RUN_DATABASE_BACKUP', 'backup_logs', result.id, { filename: result.filename, size_bytes: result.size_bytes });
+    res.json({
+      success: true,
+      message: `Backup database berhasil dibuat (${result.filename})!`,
+      data: result
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: `Gagal membuat backup: ${error.message}` });
+  }
+});
+
+router.get('/backups/:id/download', requirePermission('backups', 'read'), async (req, res) => {
+  try {
+    const row = await getBackupLogById(req.params.id);
+    if (!row || row.status !== 'success' || !row.location) {
+      return res.status(404).json({ success: false, message: 'Data log backup tidak ditemukan.' });
+    }
+    if (!fs.existsSync(row.location)) {
+      return res.status(404).json({ success: false, message: 'File backup tidak lagi tersedia di folder target.' });
+    }
+    const fname = path.basename(row.location);
+    res.download(row.location, fname);
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

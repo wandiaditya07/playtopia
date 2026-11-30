@@ -19,6 +19,10 @@ yarn-error.log*
 *.log
 backend/logs/
 
+# Runtime browser automation & database backup snapshots
+.playwright-cli/
+backend/backups/
+
 # Editor directories and files
 .idea
 .vscode

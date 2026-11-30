@@ -92,7 +92,10 @@
       <div class="col-lg-5">
         <div class="pt-panel h-100">
           <div class="pt-panel-header d-flex justify-content-between align-items-center">
-            <span class="fw-semibold text-dark">Kontribusi Pendapatan per Unit</span>
+            <div>
+              <span class="fw-semibold text-dark">Kontribusi Pendapatan per Unit</span>
+              <span class="text-muted ms-2" style="font-size: 11.5px;">(Akumulasi)</span>
+            </div>
             <span class="pt-tag">{{ revenueByUnit.length }} Unit</span>
           </div>
           <div class="p-3">

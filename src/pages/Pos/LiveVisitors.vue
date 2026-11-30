@@ -127,17 +127,24 @@
         </div>
       </div>
 
+      <PtTableControls
+        v-model:per-page="visitorsDt.perPage.value"
+        v-model:search="visitorsDt.search.value"
+        :per-page-options="visitorsDt.perPageOptions"
+        search-placeholder="Cari kode tiket, nama pengunjung, paket..."
+      />
+
       <div class="table-responsive">
         <table class="table pt-table align-middle mb-0">
           <thead>
             <tr>
               <th style="width: 50px;">No</th>
-              <th>Kode Tiket</th>
-              <th>Nama Pengunjung</th>
-              <th>Paket Bermain</th>
-              <th>Jam Masuk</th>
-              <th>Batas Waktu</th>
-              <th>Status Durasi</th>
+              <PtSortTh label="Kode Tiket" sort-key="ticket_code" :active-key="visitorsDt.sortKey.value" :dir="visitorsDt.sortDir.value" @sort="visitorsDt.toggleSort" />
+              <PtSortTh label="Nama Pengunjung" sort-key="visitor_name" :active-key="visitorsDt.sortKey.value" :dir="visitorsDt.sortDir.value" @sort="visitorsDt.toggleSort" />
+              <PtSortTh label="Paket Bermain" sort-key="package_name" :active-key="visitorsDt.sortKey.value" :dir="visitorsDt.sortDir.value" @sort="visitorsDt.toggleSort" />
+              <PtSortTh label="Jam Masuk" sort-key="start_time" :active-key="visitorsDt.sortKey.value" :dir="visitorsDt.sortDir.value" @sort="visitorsDt.toggleSort" />
+              <PtSortTh label="Batas Waktu" sort-key="expiry_time" :active-key="visitorsDt.sortKey.value" :dir="visitorsDt.sortDir.value" @sort="visitorsDt.toggleSort" />
+              <PtSortTh label="Status Durasi" sort-key="remaining_minutes" :active-key="visitorsDt.sortKey.value" :dir="visitorsDt.sortDir.value" @sort="visitorsDt.toggleSort" />
               <th>Re-entry</th>
               <th class="text-end" style="min-width: 170px;">Tindakan</th>
             </tr>
@@ -148,13 +155,13 @@
                 Memuat data pengunjung...
               </td>
             </tr>
-            <tr v-else-if="visitors.length === 0">
+            <tr v-else-if="visitorsDt.paginatedRows.value.length === 0">
               <td colspan="9" class="text-center py-5 text-muted">
-                Belum ada pengunjung aktif di dalam area saat ini.
+                Belum ada pengunjung aktif yang sesuai filter.
               </td>
             </tr>
-            <tr v-for="(v, idx) in visitors" :key="v.id">
-              <td class="text-muted">{{ idx + 1 }}</td>
+            <tr v-for="(v, idx) in visitorsDt.paginatedRows.value" :key="v.id">
+              <td class="text-muted">{{ visitorsDt.startItem.value + idx }}</td>
               <td>
                 <div class="font-monospace fw-semibold text-dark">{{ v.ticket_code }}</div>
                 <div v-if="v.rfid_uid" class="text-muted font-monospace" style="font-size: 11px;">RFID: {{ v.rfid_uid }}</div>
@@ -209,6 +216,13 @@
           </tbody>
         </table>
       </div>
+      <PtPagination
+        v-model:page="visitorsDt.page.value"
+        :total-pages="visitorsDt.totalPages.value"
+        :total-items="visitorsDt.totalItems.value"
+        :start-item="visitorsDt.startItem.value"
+        :end-item="visitorsDt.endItem.value"
+      />
     </div>
 
     <!-- Modal Pembayaran Overtime -->
@@ -329,8 +343,17 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api } from '@/utils/posApi'
 import { rupiah, fmtTime } from '@/utils/format'
+import { useDataTable } from '@/composables/useDataTable'
+import PtTableControls from '@/components/PosLayout/PtTableControls.vue'
+import PtPagination from '@/components/PosLayout/PtPagination.vue'
+import PtSortTh from '@/components/PosLayout/PtSortTh.vue'
 
 const visitors = ref([])
+const visitorsDt = useDataTable(visitors, {
+  defaultSortKey: 'remaining_minutes',
+  defaultSortDir: 'asc',
+  searchFields: ['ticket_code', 'rfid_uid', 'visitor_name', 'package_name']
+})
 const loading = ref(false)
 const submittingPayment = ref(false)
 const feedbackMsg = ref('')

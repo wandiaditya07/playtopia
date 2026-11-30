@@ -5,38 +5,40 @@
       <!-- Header -->
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
       <div class="d-flex align-items-center gap-2">
-        <h1 class="page-title mb-0">
+        <h1 class="pos-page-heading mb-0">
           Kasir POS
         </h1>
         <span
           v-if="!shiftLoading"
-          class="badge"
-          :class="shift ? 'bg-success' : 'bg-danger'"
+          class="pos-shift-pill"
+          :class="shift ? 'is-open' : 'is-closed'"
         >
-          {{ shift ? `Shift #${shift.shift.id} dibuka` : 'Shift belum dibuka' }}
+          <span class="pos-shift-dot" />
+          {{ shift ? `Shift #${shift.shift.id} Aktif` : 'Shift Belum Dibuka' }}
         </span>
       </div>
       <div class="d-flex flex-wrap gap-2">
         <button
           type="button"
-          class="btn btn-sm fw-semibold"
-          :class="waiverShownOnDisplay ? 'btn-info text-white' : 'btn-outline-info'"
+          class="pos-header-btn"
+          :class="{ 'is-active': waiverShownOnDisplay }"
           @click="toggleWaiverOnCustomerDisplay"
         >
-          {{ waiverShownOnDisplay ? 'Tutup QR Waiver di Layar Pelanggan' : 'Tampilkan QR Waiver di Layar Pelanggan' }}
+          {{ waiverShownOnDisplay ? 'Tutup QR Waiver' : 'Tampilkan QR Waiver' }}
         </button>
         <button
           type="button"
-          class="btn btn-outline-primary btn-sm"
+          class="pos-header-btn"
           @click="openCustomerDisplay"
         >
-          Buka Layar Pelanggan
+          Layar Pelanggan
         </button>
         <router-link
           to="/app/visitors"
-          class="btn btn-outline-secondary btn-sm"
+          class="pos-header-btn text-decoration-none d-inline-flex align-items-center gap-2"
         >
-          Pengunjung Aktif <span class="badge bg-primary ms-1">{{ activeVisitors }}</span>
+          <span>Pengunjung Aktif</span>
+          <span class="pos-count-pill">{{ activeVisitors }}</span>
         </router-link>
       </div>
     </div>
@@ -128,35 +130,34 @@
                 <button
                   type="button"
                   class="product-card card h-100 w-100 text-start position-relative"
-                  :class="p.category === 'PLAYGROUND' ? 'product-playground' : 'product-cafe'"
                   :disabled="!canEditCart"
                   @click="addToCart(p)"
                 >
-                  <span class="card-body d-flex flex-column justify-content-between p-3">
+                  <span class="card-body d-flex flex-column justify-content-between p-3 w-100">
                     <span>
                       <span class="d-flex justify-content-between align-items-center mb-2 gap-1">
                         <span
-                          class="badge"
+                          class="badge pos-cat-badge"
                           :class="p.category === 'PLAYGROUND' ? 'badge-play-sky' : 'badge-play-pink'"
                         >{{ p.category === 'PLAYGROUND' ? 'Playground' : 'Cafe F&B' }}</span>
                         <span
                           v-if="p.category === 'PLAYGROUND'"
-                          class="badge fw-bold"
+                          class="badge pos-cat-badge"
                           :class="p.is_open_play ? 'badge-play-violet' : 'badge-play-amber'"
                         >{{ p.is_open_play ? 'Sepuasnya' : p.duration_minutes + ' mnt' }}</span>
                       </span>
-                      <span class="d-block fw-bold text-dark fs-6">{{ p.name }}</span>
-                      <span class="d-block small text-muted mt-1">{{ p.description }}</span>
+                      <span class="pos-product-title d-block">{{ p.name }}</span>
+                      <span class="pos-product-desc d-block mt-1">{{ p.description }}</span>
                     </span>
-                    <span class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
-                      <span class="fs-5 fw-bold text-primary">{{ rupiah(p.price) }}</span>
+                    <span class="mt-3 pt-2 border-top d-block w-100">
+                      <span class="pos-product-price d-block mb-2">{{ rupiah(p.price) }}</span>
                       <span
                         v-if="getCartQty(p.id) > 0"
-                        class="badge bg-success rounded-pill px-2 py-1"
+                        class="pos-card-cta is-added w-100"
                       >✓ {{ getCartQty(p.id) }}x di Keranjang</span>
                       <span
                         v-else
-                        class="badge badge-play-sky rounded-pill px-2 py-1"
+                        class="pos-card-cta w-100"
                       >+ Tambah</span>
                     </span>
                   </span>
@@ -168,16 +169,16 @@
       </div>
 
       <!-- Keranjang -->
-      <div class="col-xl-4 mb-3">
+      <div id="pos-cart-panel" class="col-xl-4 mb-3">
         <div class="card">
-          <div class="card-header card-header-sky d-flex justify-content-between align-items-center py-3">
-            <strong class="d-flex align-items-center gap-2">
+          <div class="card-header d-flex justify-content-between align-items-center py-3">
+            <strong class="d-flex align-items-center gap-2" style="font-size: 15px; font-weight: 700;">
               <span>Keranjang Transaksi</span>
-              <span v-if="cart.length" class="badge bg-white text-primary rounded-pill">{{ cart.length }} item</span>
+              <span v-if="cart.length" class="badge badge-play-sky rounded-pill">{{ cart.length }} item</span>
             </strong>
             <button
               type="button"
-              class="btn btn-light btn-sm fw-bold text-danger"
+              class="pos-clear-btn"
               :disabled="cart.length === 0 || submitting"
               @click="clearCart"
             >
@@ -186,12 +187,12 @@
           </div>
           <div class="card-body">
             <!-- Tarik Data Waiver Online (Poin 15, 16, 17) -->
-            <div class="mb-3 p-2 rounded border" style="background-color: #f0f9ff; border-color: #bae6fd !important;">
+            <div class="pos-lookup-box mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
-                <label class="form-label small fw-bold text-dark m-0" for="waiver-input">
-                  Tarik Data Waiver Online (QR / No. HP)
+                <label class="pos-lookup-label m-0" for="waiver-input">
+                  Data Waiver Pelanggan
                 </label>
-                <a href="/waiver" target="_blank" rel="noopener" class="small text-decoration-none fw-semibold" style="font-size: 11px;">
+                <a href="/waiver" target="_blank" rel="noopener" class="pos-lookup-link">
                   Buka Form ↗
                 </a>
               </div>
@@ -201,14 +202,14 @@
                   v-model.trim="waiverQuery"
                   type="text"
                   class="form-control"
-                  placeholder="Scan QR Waiver / Ketik No. HP / Nama"
+                  placeholder="No. HP / Nama Wali"
                   :disabled="waiverBusy || submitting"
                   @keyup.enter="lookupWaiver"
                 >
                 <button
                   v-if="!selectedWaiver"
                   type="button"
-                  class="btn btn-primary fw-semibold"
+                  class="btn pos-btn-brand px-3"
                   :disabled="!waiverQuery || waiverBusy || submitting"
                   @click="lookupWaiver"
                 >
@@ -238,17 +239,37 @@
                   style="font-size: 11.5px;"
                   @click="selectWaiverRecord(w)"
                 >
-                  <span><strong>{{ w.parent_name }}</strong> ({{ w.phone }})</span>
+                  <span class="d-flex align-items-center gap-2">
+                    <img
+                      v-if="w.photo_url"
+                      :src="w.photo_url"
+                      alt="Selfie"
+                      class="rounded-circle border flex-shrink-0"
+                      style="width: 24px; height: 24px; object-fit: cover;"
+                    >
+                    <span><strong>{{ w.parent_name }}</strong> ({{ w.phone }})</span>
+                  </span>
                   <span class="badge bg-info-subtle text-info">{{ w.children.length }} Anak</span>
                 </button>
               </div>
 
               <!-- Detail Waiver Terpilih + Klik Nama Anak -->
               <div v-if="selectedWaiver" class="mt-2 bg-white rounded border p-2 small">
-                <div class="d-flex justify-content-between align-items-center mb-1">
-                  <div>
-                    <strong class="text-dark">{{ selectedWaiver.parent_name }}</strong>
-                    <span class="text-muted ms-1">({{ selectedWaiver.phone }})</span>
+                <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
+                  <div class="d-flex align-items-center gap-2">
+                    <img
+                      v-if="selectedWaiver.photo_url"
+                      :src="selectedWaiver.photo_url"
+                      alt="Foto Selfie"
+                      title="Klik untuk perbesar foto"
+                      class="rounded-circle border shadow-sm flex-shrink-0"
+                      style="width: 38px; height: 38px; object-fit: cover; cursor: pointer;"
+                      @click="previewPhoto = { url: selectedWaiver.photo_url, title: selectedWaiver.parent_name, subtitle: selectedWaiver.phone }"
+                    >
+                    <div>
+                      <strong class="text-dark">{{ selectedWaiver.parent_name }}</strong>
+                      <span class="text-muted ms-1">({{ selectedWaiver.phone }})</span>
+                    </div>
                   </div>
                   <span class="badge bg-primary-subtle text-primary font-monospace" style="font-size: 10px;">
                     {{ selectedWaiver.registration_code }}
@@ -285,38 +306,44 @@
             </div>
 
             <!-- Member (Poin 4: Kartu Member Sistem Swipe, Diskon 20% Tiket & 10% Cafe, Expired 3 Bulan) -->
-            <label
-              class="form-label small text-muted mb-1"
-              for="member-input"
-            >Member (Swipe Kartu Member / Nama / Kode / No. HP)</label>
-            <div class="input-group input-group-sm mb-1">
-              <input
-                id="member-input"
-                v-model.trim="memberQuery"
-                type="text"
-                class="form-control"
-                placeholder="Swipe Kartu Member, Nama, Kode (MBR-001), atau No. HP"
-                :disabled="lookupBusy || !!member || submitting"
-                @keyup.enter="lookupMember"
-              >
-              <button
-                v-if="!member"
-                type="button"
-                class="btn btn-outline-secondary"
-                :disabled="!memberQuery || lookupBusy || submitting"
-                @click="lookupMember"
-              >
-                {{ lookupBusy ? 'Mencari...' : 'Cari' }}
-              </button>
-              <button
-                v-else
-                type="button"
-                class="btn btn-outline-danger"
-                :disabled="submitting"
-                @click="clearMember"
-              >
-                Lepas
-              </button>
+            <div class="pos-lookup-box mb-2">
+              <div class="d-flex justify-content-between align-items-center mb-1">
+                <label class="pos-lookup-label m-0" for="member-input">
+                  Member (Swipe / No. HP)
+                </label>
+                <router-link to="/app/members" class="pos-lookup-link">
+                  Data Member ↗
+                </router-link>
+              </div>
+              <div class="input-group input-group-sm">
+                <input
+                  id="member-input"
+                  v-model.trim="memberQuery"
+                  type="text"
+                  class="form-control"
+                  placeholder="Swipe kartu / No. HP / Nama"
+                  :disabled="lookupBusy || !!member || submitting"
+                  @keyup.enter="lookupMember"
+                >
+                <button
+                  v-if="!member"
+                  type="button"
+                  class="btn pos-btn-muted px-3"
+                  :disabled="!memberQuery || lookupBusy || submitting"
+                  @click="lookupMember"
+                >
+                  {{ lookupBusy ? '...' : 'Cari' }}
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="btn btn-outline-danger"
+                  :disabled="submitting"
+                  @click="clearMember"
+                >
+                  Lepas
+                </button>
+              </div>
             </div>
             <div
               v-if="lookupError"
@@ -328,8 +355,19 @@
               v-if="member"
               class="alert alert-success py-2 small mb-3"
             >
-              <div class="d-flex justify-content-between align-items-center">
-                <strong>{{ member.name }}</strong>
+              <div class="d-flex justify-content-between align-items-center gap-2">
+                <div class="d-flex align-items-center gap-2">
+                  <img
+                    v-if="member.photo_url"
+                    :src="member.photo_url"
+                    alt="Foto Member"
+                    title="Klik untuk perbesar foto"
+                    class="rounded-circle border shadow-sm flex-shrink-0"
+                    style="width: 34px; height: 34px; object-fit: cover; cursor: pointer;"
+                    @click="previewPhoto = { url: member.photo_url, title: member.name, subtitle: member.member_code || member.phone }"
+                  >
+                  <strong>{{ member.name }}</strong>
+                </div>
                 <span class="badge bg-white text-success font-monospace" style="font-size: 10.5px;">
                   {{ member.member_code || 'MEMBER SWIPE' }}
                 </span>
@@ -343,12 +381,12 @@
             </div>
 
             <!-- Voucher Potongan Diskon (Poin 3 - Terpisah dari Member) -->
-            <div class="mb-3 p-2 rounded border" style="background-color: #fffbeb; border-color: #fde68a !important;">
+            <div class="pos-lookup-box mb-3">
               <div class="d-flex justify-content-between align-items-center mb-1">
-                <label class="form-label small fw-bold text-dark m-0" for="voucher-input">
+                <label class="pos-lookup-label m-0" for="voucher-input">
                   Voucher Potongan Diskon
                 </label>
-                <router-link to="/app/vouchers" class="small text-decoration-none fw-semibold" style="font-size: 11px; color: #b45309;">
+                <router-link to="/app/vouchers" class="pos-lookup-link">
                   Kelola Voucher ↗
                 </router-link>
               </div>
@@ -358,14 +396,14 @@
                   v-model.trim="voucherQuery"
                   type="text"
                   class="form-control font-monospace text-uppercase"
-                  placeholder="Ketik / Scan Kode Voucher..."
+                  placeholder="Kode voucher..."
                   :disabled="voucherBusy || !!appliedVoucher || submitting"
                   @keyup.enter="lookupVoucher"
                 >
                 <button
                   v-if="!appliedVoucher"
                   type="button"
-                  class="btn btn-warning fw-semibold text-dark"
+                  class="btn pos-btn-muted px-3"
                   :disabled="!voucherQuery || voucherBusy || submitting"
                   @click="lookupVoucher"
                 >
@@ -394,12 +432,15 @@
                     v-for="v in availableVouchers.slice(0, 4)"
                     :key="v.id"
                     type="button"
-                    class="btn btn-xs btn-outline-dark py-0 px-2 font-monospace"
-                    style="font-size: 11px; border-radius: 99px;"
+                    class="btn btn-xs btn-outline-dark font-monospace pos-quick-voucher-btn"
                     :disabled="submitting"
                     @click="selectVoucherObj(v)"
                   >
-                    🏷️ {{ v.code }} ({{ (v.discount_type === 'percent' || v.discount_type === 'percentage') ? `${v.discount_value}%` : rupiah(v.discount_value) }})
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                      <line x1="7" y1="7" x2="7.01" y2="7" />
+                    </svg>
+                    <span>{{ v.code }} ({{ (v.discount_type === 'percent' || v.discount_type === 'percentage') ? `${v.discount_value}%` : rupiah(v.discount_value) }})</span>
                   </button>
                 </div>
               </div>
@@ -539,18 +580,18 @@
                 <span>Total Gabungan Diskon (Member + Voucher)</span>
                 <span>- {{ rupiah(discountAmount) }}</span>
               </div>
-              <div class="d-flex justify-content-between align-items-center border-top pt-2 mt-2">
-                <span class="fs-5 fw-bold">TOTAL</span>
-                <span class="fs-4 fw-bold text-success">{{ rupiah(cartTotal) }}</span>
+              <div class="pos-total-box d-flex justify-content-between align-items-center mt-2">
+                <span class="pos-total-label">TOTAL</span>
+                <span class="pos-total-amount">{{ rupiah(cartTotal) }}</span>
               </div>
 
               <button
                 type="button"
-                class="btn btn-success btn-lg w-100 mt-3"
+                class="btn pos-pay-btn w-100 mt-3"
                 :disabled="!canCheckout"
                 @click="openPayment"
               >
-                Bayar {{ rupiah(cartTotal) }}
+                Bayar Sekarang &middot; {{ rupiah(cartTotal) }}
               </button>
               <div
                 v-if="checkoutBlockReason"
@@ -562,6 +603,28 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Bar Ringkasan Keranjang Khusus Mobile/Tablet -->
+    <div
+      v-if="cart.length > 0"
+      class="d-xl-none pos-mobile-cart-bar"
+    >
+      <div>
+        <div class="pos-mobile-cart-count">
+          {{ cart.reduce((s, c) => s + (Number(c.quantity) || 1), 0) }} item di keranjang
+        </div>
+        <div class="pos-mobile-cart-total">
+          {{ rupiah(cartTotal) }}
+        </div>
+      </div>
+      <button
+        type="button"
+        class="btn pos-pay-btn pos-mobile-cart-cta"
+        @click="scrollToCart"
+      >
+        Lihat Keranjang &darr;
+      </button>
     </div>
 
     <!-- Modal pembayaran -->
@@ -648,13 +711,24 @@
           <!-- QRIS -->
           <div
             v-else-if="paymentMethod === 'QRIS'"
-            class="p-3 bg-light rounded border text-center"
+            class="p-3 bg-light rounded border"
           >
-            <p class="small text-muted mb-2">
-              QRIS tampil di layar pelanggan. Konfirmasi hanya setelah dana masuk.
-              <span class="badge bg-warning text-dark">Mode uji coba (sandbox)</span>
+            <p class="small text-muted mb-2 text-center">
+              QRIS tampil di layar pelanggan. Konfirmasi setelah dana masuk di mutasi merchant.
+              <span v-if="qrisMode === 'sandbox'" class="badge bg-warning text-dark ms-1">Mode uji coba (sandbox)</span>
             </p>
-            <div class="form-check d-inline-block text-start">
+            <div class="mb-2">
+              <label class="form-label small fw-semibold mb-1" for="qris-ref-input">No. Referensi QRIS (Opsional)</label>
+              <input
+                id="qris-ref-input"
+                v-model.trim="paymentReference"
+                type="text"
+                class="form-control form-control-sm font-monospace"
+                placeholder="Contoh: RRN / ID transaksi QRIS"
+                :disabled="submitting"
+              >
+            </div>
+            <div class="form-check">
               <input
                 id="qris-confirm"
                 v-model="paymentConfirmed"
@@ -674,6 +748,31 @@
             v-else-if="paymentMethod === 'DEBIT'"
             class="p-3 bg-light rounded border"
           >
+            <div class="row g-2 mb-2">
+              <div class="col-8">
+                <label class="form-label small fw-semibold mb-1" for="edc-ref-input">No. Approval / Trace EDC (Opsional)</label>
+                <input
+                  id="edc-ref-input"
+                  v-model.trim="paymentReference"
+                  type="text"
+                  class="form-control form-control-sm font-monospace"
+                  placeholder="Sesuai struk EDC"
+                  :disabled="submitting"
+                >
+              </div>
+              <div class="col-4">
+                <label class="form-label small fw-semibold mb-1" for="edc-last4-input">4 Digit Kartu</label>
+                <input
+                  id="edc-last4-input"
+                  v-model.trim="cardLast4"
+                  type="text"
+                  maxlength="4"
+                  class="form-control form-control-sm font-monospace"
+                  placeholder="Opsional"
+                  :disabled="submitting"
+                >
+              </div>
+            </div>
             <div class="form-check">
               <input
                 id="edc-confirm"
@@ -937,6 +1036,13 @@
         </div>
       </div>
     </div>
+
+    <PhotoPreviewModal
+      :photo-url="previewPhoto?.url || ''"
+      :title="previewPhoto?.title || ''"
+      :subtitle="previewPhoto?.subtitle || ''"
+      @close="previewPhoto = null"
+    />
   </div>
 </template>
 
@@ -946,6 +1052,7 @@ import { api } from '@/utils/posApi'
 import { rupiah, fmtDateTime } from '@/utils/format'
 import { usePosAuthStore } from '@/stores/posAuth'
 import QrImage from '@/components/PosLayout/QrImage.vue'
+import PhotoPreviewModal from '@/components/PosLayout/PhotoPreviewModal.vue'
 
 const auth = usePosAuthStore()
 
@@ -987,10 +1094,14 @@ const waiverResults = ref([])
 const waiverBusy = ref(false)
 const waiverError = ref('')
 const waiverShownOnDisplay = ref(false)
+const previewPhoto = ref(null)
 const waiverPublicUrl = computed(() => `${window.location.origin}/waiver`)
 
 const showPayment = ref(false)
 const paymentMethod = ref('CASH')
+const qrisMode = ref('static')
+const paymentReference = ref('')
+const cardLast4 = ref('')
 const cashGiven = ref('')
 const paymentConfirmed = ref(false)
 const submitting = ref(false)
@@ -1001,11 +1112,25 @@ let channel = null
 let visitorsTimer = null
 
 // Computed
-const tabs = computed(() => [
-  { value: 'ALL', label: 'Semua', count: products.value.length },
-  { value: 'PLAYGROUND', label: 'Tiket Playground', count: products.value.filter(p => p.category === 'PLAYGROUND').length },
-  { value: 'CAFE', label: 'Cafe & Snack', count: products.value.filter(p => p.category === 'CAFE').length }
-])
+const businessUnits = ref([])
+
+const tabs = computed(() => {
+  const base = [{ value: 'ALL', label: 'Semua', count: products.value.length }]
+  const units = businessUnits.value.length > 0
+    ? businessUnits.value
+    : [
+        { code: 'PLAYGROUND', name: 'Tiket Playground' },
+        { code: 'CAFE', name: 'Cafe & Snack' }
+      ]
+  for (const u of units) {
+    const count = products.value.filter(p => p.category === u.code).length
+    if (count > 0 || u.code === 'PLAYGROUND' || u.code === 'CAFE') {
+      const label = u.code === 'PLAYGROUND' ? 'Tiket Playground' : u.code === 'CAFE' ? 'Cafe & Snack' : u.name
+      base.push({ value: u.code, label, count })
+    }
+  }
+  return base
+})
 
 const filteredProducts = computed(() => {
   const byCat = selectedCategory.value === 'ALL'
@@ -1114,6 +1239,7 @@ async function loadAll() {
       api('/members/vouchers/active').catch(() => ({ success: false, data: [] }))
     ])
     products.value = p.data
+    businessUnits.value = Array.isArray(p.units) ? p.units : []
     shift.value = s.data
     if (vRes?.success && Array.isArray(vRes.data)) {
       availableVouchers.value = vRes.data
@@ -1375,6 +1501,8 @@ function clearMember() {
 function openPayment() {
   if (!canCheckout.value) return
   paymentMethod.value = 'CASH'
+  paymentReference.value = ''
+  cardLast4.value = ''
   cashGiven.value = cartTotal.value
   paymentConfirmed.value = false
   submitError.value = ''
@@ -1388,6 +1516,8 @@ function closePayment() {
 
 function selectMethod(value) {
   paymentMethod.value = value
+  paymentReference.value = ''
+  cardLast4.value = ''
   paymentConfirmed.value = false
   submitError.value = ''
 }
@@ -1402,6 +1532,8 @@ async function submitTransaction() {
       body: {
         customer_name: selectedWaiver.value?.parent_name || cart.value.find(i => i.category === 'PLAYGROUND')?.visitor_name.trim() || 'Pengunjung Umum',
         payment_method: paymentMethod.value,
+        payment_reference: paymentReference.value || undefined,
+        card_last4: cardLast4.value || undefined,
         member_id: member.value?.id ?? null,
         voucher_id: (appliedVoucher.value && voucherDiscountAmount.value > 0) ? appliedVoucher.value.id : null,
         voucher_code: (appliedVoucher.value && voucherDiscountAmount.value > 0) ? appliedVoucher.value.code : null,
@@ -1512,11 +1644,22 @@ function printReceipt() {
   window.print()
 }
 
+function scrollToCart() {
+  document.getElementById('pos-cart-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
 watch([cart, member, appliedVoucher, paymentMethod, showPayment], broadcastCart, { deep: true })
 
 onMounted(() => {
   if ('BroadcastChannel' in window) channel = new BroadcastChannel('pos_customer_display')
   loadAll()
+  api('/admin/runtime-config')
+    .then(res => {
+      if (res.success && res.data?.payment_qris_mode) {
+        qrisMode.value = res.data.payment_qris_mode
+      }
+    })
+    .catch(() => {})
   loadVisitors()
   visitorsTimer = setInterval(loadVisitors, 15000)
 })
@@ -1529,50 +1672,310 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.pos-page-heading {
+  font-size: 22px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+}
+
+.pos-shift-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pos-shift-pill.is-open {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.pos-shift-pill.is-closed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.pos-shift-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pos-header-btn {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.pos-header-btn:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.pos-header-btn.is-active {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.pos-count-pill {
+  background: #e0f2fe;
+  color: #0284c7;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
 .product-card {
   cursor: pointer;
-  min-height: 140px;
-  border-width: 2px !important;
-  border-radius: 14px;
-  background: #fff;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 2px 8px rgba(0, 114, 156, 0.05);
+  min-height: 156px;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 12px !important;
+  background: #ffffff;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
 }
+
 .product-card:hover:not(:disabled) {
-  transform: translateY(-3px);
-  box-shadow: 0 8px 20px rgba(92, 210, 255, 0.25);
+  transform: translateY(-2px);
+  border-color: #7dd3fc !important;
+  box-shadow: 0 8px 20px rgba(2, 132, 199, 0.1) !important;
 }
+
 .product-card:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
-.product-playground {
-  border-color: #5cd2ff !important;
-}
-.product-playground:hover:not(:disabled) {
-  border-color: #00729c !important;
+.pos-cat-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 9px;
 }
 
-.product-cafe {
-  border-color: #ff5cbc !important;
+.pos-product-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #0f172a;
+  line-height: 1.35;
 }
-.product-cafe:hover:not(:disabled) {
-  border-color: #99005b !important;
+
+.pos-product-desc {
+  font-size: 12px;
+  font-weight: 400;
+  color: #64748b;
+  line-height: 1.45;
+}
+
+.pos-product-price {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #0284c7;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-card-cta {
+  display: block;
+  text-align: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: #0284c7;
+  color: #ffffff;
+  transition: background 0.15s ease;
+}
+
+.product-card:hover:not(:disabled) .pos-card-cta {
+  background: #0369a1;
+}
+
+.pos-card-cta.is-added {
+  background: #10b981;
+  color: #ffffff;
 }
 
 .nav-pills .nav-link {
-  border-radius: 10px;
+  border-radius: 99px;
+  padding: 6px 14px;
+  font-size: 13px;
   font-weight: 600;
-  color: #00729c;
-  background-color: #eaf7fd;
+  color: #475569;
+  background-color: #f1f5f9;
   margin-right: 6px;
-  transition: all 0.2s ease;
+  transition: all 0.15s ease;
 }
+
+.nav-pills .nav-link:hover:not(.active) {
+  background-color: #e2e8f0;
+  color: #0f172a;
+}
+
 .nav-pills .nav-link.active {
-  background: linear-gradient(135deg, #5cd2ff 0%, #00729c 100%);
-  color: #fff;
-  box-shadow: 0 4px 12px rgba(92, 210, 255, 0.35);
+  background: #0284c7;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.22);
+}
+
+.pos-clear-btn {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #dc2626;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pos-clear-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pos-lookup-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.pos-lookup-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.pos-lookup-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0284c7;
+  text-decoration: none;
+  border-radius: 6px;
+}
+
+.pos-lookup-link:hover {
+  background: #e0f2fe;
+}
+
+.pos-quick-voucher-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  border-radius: 99px;
+}
+
+.pos-mobile-cart-bar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 1030;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+.pos-mobile-cart-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.pos-mobile-cart-total {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0284c7;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-mobile-cart-cta {
+  padding: 8px 14px !important;
+  font-size: 13px !important;
+  white-space: nowrap;
+}
+
+@media (max-width: 1199px) {
+  .pos-cashier-screen {
+    padding-bottom: 78px;
+  }
+}
+
+.pos-btn-brand {
+  background: #0284c7 !important;
+  border-color: #0284c7 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+}
+
+.pos-btn-muted {
+  background: #e2e8f0 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+  font-weight: 600 !important;
+}
+
+.pos-total-box {
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+
+.pos-total-label {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.pos-total-amount {
+  font-size: 20px;
+  font-weight: 800;
+  color: #0284c7;
+  font-variant-numeric: tabular-nums;
+}
+
+.pos-pay-btn {
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+  border: none !important;
+  color: #ffffff !important;
+  font-size: 15px !important;
+  font-weight: 700 !important;
+  padding: 11px 16px !important;
+  border-radius: 10px !important;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
+}
+
+.pos-pay-btn:disabled {
+  background: #cbd5e1 !important;
+  color: #64748b !important;
+  box-shadow: none;
 }
 
 .pos-backdrop {

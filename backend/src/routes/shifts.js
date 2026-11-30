@@ -77,7 +77,47 @@ router.get('/history', async (req, res) => {
       LEFT JOIN outlets o ON s.outlet_id = o.id
       ORDER BY s.id DESC LIMIT 50
     `);
-    res.json({ success: true, data: rows });
+
+    const shiftIds = rows.map(r => r.id).filter(Boolean);
+    const statsMap = new Map();
+    if (shiftIds.length > 0) {
+      const [aggRows] = await pool.query(`
+        SELECT
+          shift_id,
+          COUNT(id) AS total_transactions,
+          COALESCE(SUM(total), 0) AS total_revenue
+        FROM orders
+        WHERE status = 'paid' AND shift_id IN (?)
+        GROUP BY shift_id
+      `, [shiftIds]);
+      for (const a of aggRows) {
+        statsMap.set(Number(a.shift_id), {
+          total_transactions: Number(a.total_transactions) || 0,
+          total_revenue: Number(a.total_revenue) || 0
+        });
+      }
+    }
+
+    const enriched = rows.map(r => {
+      const st = statsMap.get(Number(r.id)) || { total_transactions: 0, total_revenue: 0 };
+      const opening = Number(r.opening_cash || 0);
+      const expected = Number(r.expected_cash || 0);
+      const counted = Number(r.counted_cash || 0);
+      const variance = r.status === 'closed'
+        ? (r.cash_difference !== null && r.cash_difference !== undefined ? Number(r.cash_difference) : (counted - expected))
+        : 0;
+      return {
+        ...r,
+        opening_cash: opening,
+        expected_cash: expected,
+        counted_cash: counted,
+        cash_variance: variance,
+        total_transactions: st.total_transactions,
+        total_revenue: st.total_revenue
+      };
+    });
+
+    res.json({ success: true, data: enriched });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

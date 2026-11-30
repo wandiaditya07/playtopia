@@ -23,7 +23,7 @@ router.get('/', async (req, res) => {
       SELECT o.*, o.order_no AS invoice_number, o.order_no AS order_number, o.total AS total_amount,
         (COALESCE(o.member_discount, 0) + COALESCE(o.voucher_discount, 0)) AS discount_amount,
         v.code AS voucher_code,
-        p.method AS payment_method,
+        p.method AS payment_method, p.approval_code, p.midtrans_order_id, p.card_last4, p.paid_at,
         u.name AS cashier_name, m.name AS member_name,
         (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS total_items,
         (SELECT GROUP_CONCAT(product_name SEPARATOR ', ') FROM order_items oi WHERE oi.order_id = o.id) AS items_summary
@@ -65,6 +65,8 @@ router.post('/', async (req, res) => {
       customer_name,
       items,
       payment_method = 'CASH',
+      payment_reference = null,
+      card_last4 = null,
       member_id = null,
       voucher_id = null,
       voucher_code = null,
@@ -201,6 +203,9 @@ router.post('/', async (req, res) => {
 
     const order_no = `ORD-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
+    const cleanRef = String(payment_reference || '').trim().slice(0, 64) || null;
+    const cleanLast4 = String(card_last4 || '').replace(/\D/g, '').slice(-4) || null;
+
     if (payment_method === 'CASH') {
       cashReceived = Number(cash_given);
       if (!Number.isFinite(cashReceived) || cashReceived < total) {
@@ -209,12 +214,14 @@ router.post('/', async (req, res) => {
       changeAmount = cashReceived - total;
     } else if (payment_method === 'QRIS') {
       method = 'qris';
-      source = 'midtrans';
-      midtransOrderId = `MID-${order_no}`;
+      source = 'qris_outlet';
+      approvalCode = cleanRef;
+      midtransOrderId = cleanRef || `QRIS-${order_no}`;
     } else if (payment_method === 'DEBIT') {
       method = 'card_edc';
-      cardLast4 = '8888';
-      approvalCode = `APP-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      source = 'edc';
+      cardLast4 = cleanLast4;
+      approvalCode = cleanRef || `EDC-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     } else {
       if (!member) throw new HttpError(400, 'Pilih member terlebih dahulu untuk bayar dengan saldo.');
       method = 'member_balance';

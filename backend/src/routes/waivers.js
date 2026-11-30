@@ -2,6 +2,13 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { pool } from '../db_mysql.js';
 import { requireAuth } from '../middleware/auth.js';
+import {
+  normalizePhotoData,
+  normalizePhoneKey,
+  savePhotoByPhone,
+  getPhotoByPhone,
+  getPhotosByPhones
+} from '../utils/photo.js';
 
 const router = express.Router();
 
@@ -54,6 +61,7 @@ function parseChildren(row) {
     guest_name: parentName,
     phone: row.phone,
     email: row.email || '',
+    photo_url: row.photo_url || '',
     visit_date: row.visit_date,
     children_count: children.length || Number(row.children_count) || 1,
     children,
@@ -84,7 +92,9 @@ router.get('/public/lookup', async (req, res) => {
       return res.json({ success: true, data: null, message: 'Data waiver belum ditemukan.' });
     }
 
-    res.json({ success: true, data: parseChildren(rows[0]) });
+    const parsed = parseChildren(rows[0]);
+    parsed.photo_url = await getPhotoByPhone(pool, parsed.phone);
+    res.json({ success: true, data: parsed });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -99,6 +109,7 @@ router.post('/public', async (req, res) => {
     const parentName = String(req.body?.parent_name || req.body?.guest_name || '').trim();
     const phone = String(req.body?.phone || '').replace(/[^\d+]/g, '').trim();
     const email = String(req.body?.email || '').trim();
+    const incomingPhoto = normalizePhotoData(req.body?.photo_url || req.body?.photo_data);
     const agreed = Boolean(req.body?.agreed);
     const rawChildren = Array.isArray(req.body?.children) ? req.body.children : [];
 
@@ -131,6 +142,19 @@ router.post('/public', async (req, res) => {
       [phone]
     );
 
+    const existingPhoto = existing.length > 0 ? await getPhotoByPhone(pool, phone) : '';
+    const finalPhoto = incomingPhoto || existingPhoto;
+    if (!finalPhoto) {
+      return res.status(400).json({
+        success: false,
+        message: 'Foto selfie muka wajib dilampirkan saat mengisi form waiver.'
+      });
+    }
+
+    if (incomingPhoto) {
+      await savePhotoByPhone(pool, phone, incomingPhoto);
+    }
+
     if (existing.length > 0) {
       const rec = existing[0];
       await pool.query(`
@@ -140,10 +164,12 @@ router.post('/public', async (req, res) => {
       `, [encodedGuestName, email || rec.email || null, cleanChildren.length, rec.id]);
 
       const [updatedRows] = await pool.query('SELECT * FROM online_registrations WHERE id = ?', [rec.id]);
+      const data = parseChildren(updatedRows[0]);
+      data.photo_url = finalPhoto;
       return res.json({
         success: true,
         message: 'Data Waiver berhasil diperbarui! Cukup tunjukkan QR atau sebutkan Nomor HP ini di kasir.',
-        data: parseChildren(updatedRows[0])
+        data
       });
     }
 
@@ -159,10 +185,12 @@ router.post('/public', async (req, res) => {
     `, [regCode, encodedGuestName, phone, email || null, cleanChildren.length]);
 
     const [createdRows] = await pool.query('SELECT * FROM online_registrations WHERE id = ?', [ins.insertId]);
+    const data = parseChildren(createdRows[0]);
+    data.photo_url = finalPhoto;
     res.status(201).json({
       success: true,
       message: 'Registrasi Waiver berhasil disimpan! Data Anda berlaku permanen untuk kunjungan berikutnya.',
-      data: parseChildren(createdRows[0])
+      data
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -179,9 +207,14 @@ router.use(requireAuth);
 router.get('/', async (req, res) => {
   try {
     const [rows] = await pool.query('SELECT * FROM online_registrations ORDER BY updated_at DESC, id DESC LIMIT 200');
+    const parsedList = rows.map(parseChildren);
+    const photoMap = await getPhotosByPhones(pool, parsedList.map(r => r.phone));
+    for (const item of parsedList) {
+      item.photo_url = photoMap.get(normalizePhoneKey(item.phone)) || item.photo_url || '';
+    }
     res.json({
       success: true,
-      data: rows.map(parseChildren)
+      data: parsedList
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -197,7 +230,12 @@ router.get('/search', async (req, res) => {
     const q = String(req.query.q || '').trim();
     if (!q) {
       const [recent] = await pool.query('SELECT * FROM online_registrations ORDER BY updated_at DESC, id DESC LIMIT 10');
-      return res.json({ success: true, data: recent.map(parseChildren) });
+      const parsedRecent = recent.map(parseChildren);
+      const photoMap = await getPhotosByPhones(pool, parsedRecent.map(r => r.phone));
+      for (const item of parsedRecent) {
+        item.photo_url = photoMap.get(normalizePhoneKey(item.phone)) || item.photo_url || '';
+      }
+      return res.json({ success: true, data: parsedRecent });
     }
 
     const likeQ = `%${q}%`;
@@ -256,6 +294,9 @@ router.get('/search', async (req, res) => {
 
       if (matchedWaiver) {
         matchedWaiver.member_data = m;
+        if (!matchedWaiver.photo_url && m.photo_url) {
+          matchedWaiver.photo_url = m.photo_url;
+        }
       } else if (!existingPhones.has(mPhone)) {
         existingPhones.add(mPhone);
         results.push({
@@ -266,11 +307,21 @@ router.get('/search', async (req, res) => {
           guest_name: m.name,
           phone: m.phone,
           email: m.email || '',
+          photo_url: m.photo_url || '',
           children_count: 0,
           children: [],
           status: 'member',
           member_data: m
         });
+      }
+    }
+
+    const photoMap = await getPhotosByPhones(pool, results.map(r => r.phone));
+    for (const item of results) {
+      const resolvedPhoto = photoMap.get(normalizePhoneKey(item.phone)) || item.photo_url || '';
+      item.photo_url = resolvedPhoto;
+      if (item.member_data && resolvedPhoto) {
+        item.member_data.photo_url = resolvedPhoto;
       }
     }
 

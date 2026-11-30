@@ -250,12 +250,13 @@
                   type="button"
                   class="pt-btn-subtle"
                   :disabled="!canFastForward || busy"
+                  :title="!isAdmin ? 'Hanya Admin / Supervisor' : !timeSimEnabled ? 'Dinonaktifkan pada Mode Produksi' : 'Majukan waktu tiket +75 menit untuk uji overtime'"
                   @click="fastForward(75)"
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" />
                   </svg>
-                  <span>Majukan +75 Menit</span>
+                  <span>{{ timeSimEnabled ? 'Majukan +75 Menit' : 'Simulasi Waktu Nonaktif' }}</span>
                 </button>
                 <button
                   type="button"
@@ -286,26 +287,33 @@
               </svg>
               <span class="fw-semibold text-dark">Riwayat Scan Gate</span>
             </div>
-            <span class="pt-tag">{{ logs.length }} Aktivitas</span>
+            <span class="pt-tag">{{ logsDt.totalItems.value }} Aktivitas</span>
           </div>
 
-          <div class="table-responsive" style="max-height: 290px; overflow-y: auto;">
+          <PtTableControls
+            v-model:per-page="logsDt.perPage.value"
+            v-model:search="logsDt.search.value"
+            :per-page-options="logsDt.perPageOptions"
+            search-placeholder="Cari kode tiket atau status..."
+          />
+
+          <div class="table-responsive">
             <table class="table pt-table align-middle mb-0">
-              <thead class="sticky-top">
+              <thead>
                 <tr>
-                  <th style="width: 90px;">Waktu</th>
-                  <th style="width: 75px;">Arah</th>
-                  <th>Kode Tiket</th>
-                  <th style="width: 145px;" class="text-end">Status Akses</th>
+                  <PtSortTh label="Waktu" sort-key="scanned_at" :active-key="logsDt.sortKey.value" :dir="logsDt.sortDir.value" style="width: 90px;" @sort="logsDt.toggleSort" />
+                  <PtSortTh label="Arah" sort-key="direction" :active-key="logsDt.sortKey.value" :dir="logsDt.sortDir.value" style="width: 75px;" @sort="logsDt.toggleSort" />
+                  <PtSortTh label="Kode Tiket" sort-key="ticket_code" :active-key="logsDt.sortKey.value" :dir="logsDt.sortDir.value" @sort="logsDt.toggleSort" />
+                  <PtSortTh label="Status Akses" sort-key="is_allowed" :active-key="logsDt.sortKey.value" :dir="logsDt.sortDir.value" align="right" style="width: 145px;" @sort="logsDt.toggleSort" />
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="logs.length === 0">
+                <tr v-if="logsDt.paginatedRows.value.length === 0">
                   <td colspan="4" class="text-center text-muted py-4" style="font-size: 13px;">
                     Belum ada aktivitas scan hari ini.
                   </td>
                 </tr>
-                <tr v-for="log in logs" :key="log.id">
+                <tr v-for="log in logsDt.paginatedRows.value" :key="log.id">
                   <td class="font-monospace text-muted" style="font-size: 12px;">
                     {{ fmtTimeSeconds(log.scanned_at) }}
                   </td>
@@ -335,6 +343,13 @@
               </tbody>
             </table>
           </div>
+          <PtPagination
+            v-model:page="logsDt.page.value"
+            :total-pages="logsDt.totalPages.value"
+            :total-items="logsDt.totalItems.value"
+            :start-item="logsDt.startItem.value"
+            :end-item="logsDt.endItem.value"
+          />
         </div>
 
         <!-- Notification Log Card -->
@@ -382,11 +397,26 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { api } from '@/utils/posApi'
+import { usePosAuthStore } from '@/stores/posAuth'
 import { fmtDateTime, fmtTimeSeconds } from '@/utils/format'
+import { useDataTable } from '@/composables/useDataTable'
+import PtTableControls from '@/components/PosLayout/PtTableControls.vue'
+import PtPagination from '@/components/PosLayout/PtPagination.vue'
+import PtSortTh from '@/components/PosLayout/PtSortTh.vue'
+
+const auth = usePosAuthStore()
+const isAdmin = computed(() => auth.user?.role === 'Admin' || auth.user?.role === 'Client' || Number(auth.user?.role_id) === 2)
+const timeSimEnabled = ref(true)
 
 const activeTickets = ref([])
 const logs = ref([])
 const outbox = ref([])
+
+const logsDt = useDataTable(logs, {
+  defaultSortKey: 'scanned_at',
+  defaultSortDir: 'desc',
+  searchFields: ['ticket_code', 'credential_value', 'direction', 'deny_reason']
+})
 
 const direction = ref('IN')
 const exitType = ref('FINISH') // 'FINISH' (pulang/selesai -> hilang dari list) | 'TOILET' (izin ke WC maks 2x)
@@ -437,6 +467,7 @@ const isScanDisabled = computed(() => {
 })
 
 const canFastForward = computed(() => {
+  if (!isAdmin.value || !timeSimEnabled.value) return false
   const t = currentTicket.value
   return Boolean(t && t.start_time && !t.is_open_play && t.duration_minutes)
 })
@@ -459,15 +490,19 @@ function onSelectTicket() {
 async function refreshAll() {
   refreshing.value = true
   try {
-    const [ticketsRes, logsRes, outboxRes] = await Promise.all([
+    const [ticketsRes, logsRes, outboxRes, runtimeRes] = await Promise.all([
       api('/gate/active-tickets?include_unused=1'),
       api('/simulator/logs'),
-      api('/simulator/outbox')
+      api('/simulator/outbox'),
+      api('/admin/runtime-config').catch(() => ({ success: false }))
     ])
 
     if (ticketsRes.success) activeTickets.value = ticketsRes.data || []
     if (logsRes.success) logs.value = logsRes.data || []
     if (outboxRes.success) outbox.value = outboxRes.data || []
+    if (runtimeRes.success && runtimeRes.data) {
+      timeSimEnabled.value = Boolean(runtimeRes.data.enable_time_simulator)
+    }
   } catch (err) {
     console.error('Refresh simulator error:', err)
   } finally {
@@ -481,6 +516,7 @@ async function scan() {
   notice.value = null
 
   try {
+    const gateCode = direction.value === 'IN' ? 'GATE-IN-01' : 'GATE-OUT-01'
     const res = await api('/gate/verify-access', {
       method: 'POST',
       body: {
@@ -488,7 +524,8 @@ async function scan() {
         credential_value: credentialValue.value.trim(),
         direction: direction.value,
         exit_type: direction.value === 'OUT' ? exitType.value : 'FINISH',
-        gate_code: direction.value === 'IN' ? 'GATE-IN-01' : 'GATE-OUT-01'
+        gate_id: gateCode,
+        gate_code: gateCode
       }
     })
 

@@ -13,7 +13,8 @@
           v-if="activeTab === 'members'"
           type="button"
           class="pt-btn-primary"
-          @click="showMemberModal = true"
+          :disabled="!auth.can('members', 'create')"
+          @click="openCreateMemberModal"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
@@ -26,6 +27,7 @@
           v-if="activeTab === 'cards'"
           type="button"
           class="pt-btn-primary"
+          :disabled="!auth.can('member_cards', 'create')"
           @click="openIssueCardModal"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -40,6 +42,7 @@
           v-if="activeTab === 'plans'"
           type="button"
           class="pt-btn-primary"
+          :disabled="!auth.can('membership_plans', 'create')"
           @click="openCreatePlanModal"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -53,7 +56,8 @@
           v-if="activeTab === 'vouchers'"
           type="button"
           class="pt-btn-primary"
-          @click="showVoucherModal = true"
+          :disabled="!auth.can('vouchers', 'create')"
+          @click="openCreateVoucherModal"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
@@ -120,57 +124,79 @@
         <div class="pt-panel-header d-flex flex-wrap justify-content-between align-items-center gap-2">
           <div class="d-flex align-items-center gap-2">
             <span class="fw-semibold text-dark">Direktori Member Playtopia</span>
-            <span class="pt-tag">{{ filteredMembers.length }} Member</span>
+            <span class="pt-tag">{{ membersDt.totalItems.value }} Member</span>
           </div>
+          <div class="form-check form-switch mb-0">
+            <input id="mem-arch-switch" v-model="showArchived" class="form-check-input" type="checkbox" @change="loadData">
+            <label class="form-check-label small text-secondary" for="mem-arch-switch">Tampilkan Arsip</label>
+          </div>
+        </div>
 
-          <div class="d-flex align-items-center gap-2">
-            <div class="input-group input-group-sm" style="width: 250px;">
-              <span class="input-group-text bg-white border-end-0">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              </span>
-              <input
-                v-model="memberSearchQuery"
-                type="text"
-                class="form-control border-start-0 ps-0"
-                placeholder="Cari nama, no. HP, kode..."
-              />
-            </div>
-            <select v-model="memberTierFilter" class="form-select form-select-sm" style="width: 140px;">
+        <PtTableControls
+          v-model:per-page="membersDt.perPage.value"
+          v-model:search="membersDt.search.value"
+          :per-page-options="membersDt.perPageOptions"
+          search-placeholder="Cari nama, no. HP, kode, kartu..."
+        >
+          <template #filters>
+            <select v-model="memberTierFilter" class="form-select form-select-sm" style="width: 135px;">
               <option value="ALL">Semua Tier</option>
               <option value="REGULAR">Reguler</option>
               <option value="SILVER">Silver</option>
               <option value="GOLD">Gold</option>
               <option value="PLATINUM">Platinum</option>
             </select>
-          </div>
-        </div>
+          </template>
+        </PtTableControls>
 
         <div class="table-responsive">
           <table class="table pt-table align-middle mb-0">
             <thead>
               <tr>
-                <th>Kode Member</th>
-                <th>Nama Lengkap (Wali)</th>
+                <PtSortTh label="Kode Member" sort-key="member_code" :active-key="membersDt.sortKey.value" :dir="membersDt.sortDir.value" @sort="membersDt.toggleSort" />
+                <PtSortTh label="Nama Lengkap (Wali)" sort-key="full_name" :active-key="membersDt.sortKey.value" :dir="membersDt.sortDir.value" @sort="membersDt.toggleSort" />
                 <th>Kontak</th>
                 <th>Daftar Anak &amp; Umur</th>
                 <th>No. Kartu Swipe</th>
                 <th>Benefit &amp; Masa Berlaku (3 Bln)</th>
-                <th>Status</th>
-                <th>Saldo Wallet</th>
+                <PtSortTh label="Status" sort-key="status" :active-key="membersDt.sortKey.value" :dir="membersDt.sortDir.value" @sort="membersDt.toggleSort" />
+                <PtSortTh label="Saldo Wallet" sort-key="wallet_balance" :active-key="membersDt.sortKey.value" :dir="membersDt.sortDir.value" @sort="membersDt.toggleSort" />
                 <th class="text-end">Tindakan</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-if="filteredMembers.length === 0">
+              <tr v-if="membersDt.paginatedRows.value.length === 0">
                 <td colspan="9" class="text-center text-muted py-4">Belum ada data member yang sesuai filter.</td>
               </tr>
-              <tr v-for="m in filteredMembers" :key="m.id">
+              <tr v-for="m in membersDt.paginatedRows.value" :key="m.id" :class="{ 'opacity-75 bg-light': m.is_deleted }">
                 <td class="font-monospace fw-semibold text-dark">{{ m.member_code }}</td>
                 <td>
-                  <div class="fw-medium text-dark">{{ m.full_name }}</div>
-                  <div class="text-muted" style="font-size: 11px;">ID #{{ m.id }}</div>
+                  <div class="d-flex align-items-center gap-2">
+                    <img
+                      v-if="m.photo_url"
+                      :src="m.photo_url"
+                      alt="Foto Member"
+                      title="Klik untuk perbesar foto"
+                      class="rounded-circle border flex-shrink-0"
+                      style="width: 36px; height: 36px; object-fit: cover; cursor: pointer;"
+                      @click="previewPhoto = { url: m.photo_url, title: m.full_name, subtitle: `${m.member_code} · ${m.phone}` }"
+                    />
+                    <div
+                      v-else
+                      class="rounded-circle border bg-light text-muted d-flex align-items-center justify-content-center flex-shrink-0"
+                      style="width: 36px; height: 36px; font-size: 11px;"
+                      title="Belum ada foto"
+                    >
+                      -
+                    </div>
+                    <div>
+                      <div class="fw-medium text-dark">{{ m.full_name }}</div>
+                      <div v-if="m.deleted_at" class="text-danger" style="font-size: 10.5px;">
+                        Arsip: {{ formatDate(m.deleted_at) }}
+                      </div>
+                      <div v-else class="text-muted" style="font-size: 11px;">ID #{{ m.id }}</div>
+                    </div>
+                  </div>
                 </td>
                 <td>
                   <div>{{ m.phone }}</div>
@@ -202,7 +228,8 @@
                   </div>
                 </td>
                 <td>
-                  <span class="pt-status-badge" :class="m.status === 'active' ? 'allowed' : 'blocked'">
+                  <span v-if="m.is_deleted" class="pt-status-badge blocked">Arsip</span>
+                  <span v-else class="pt-status-badge" :class="m.status === 'active' ? 'allowed' : 'blocked'">
                     {{ m.status === 'active' ? 'Aktif' : 'Nonaktif' }}
                   </span>
                 </td>
@@ -210,27 +237,66 @@
                 <td class="text-end">
                   <div class="d-inline-flex gap-1">
                     <button
+                      v-if="m.is_deleted"
                       type="button"
                       class="pt-btn-outline"
                       style="padding: 5px 10px; font-size: 12px;"
-                      @click="openMemberChildrenModal(m)"
+                      :disabled="saving || !auth.can('members', 'update')"
+                      @click="restoreMember(m)"
                     >
-                      {{ m.children && m.children.length > 0 ? 'Kelola Anak' : '+ Tambah Anak' }}
+                      Pulihkan
                     </button>
-                    <button
-                      type="button"
-                      class="pt-btn-outline"
-                      style="padding: 5px 11px; font-size: 12px;"
-                      @click="openTopup(m)"
-                    >
-                      Top-Up Saldo
-                    </button>
+                    <template v-else>
+                      <button
+                        type="button"
+                        class="pt-btn-outline"
+                        style="padding: 5px 10px; font-size: 12px;"
+                        :disabled="!auth.can('members', 'update')"
+                        @click="openEditMemberModal(m)"
+                      >
+                        Ubah
+                      </button>
+                      <button
+                        type="button"
+                        class="pt-btn-outline"
+                        style="padding: 5px 10px; font-size: 12px;"
+                        :disabled="!auth.can('members', 'update')"
+                        @click="openMemberChildrenModal(m)"
+                      >
+                        {{ m.children && m.children.length > 0 ? 'Kelola Anak' : '+ Tambah Anak' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="pt-btn-outline"
+                        style="padding: 5px 11px; font-size: 12px;"
+                        :disabled="!auth.can('members', 'update')"
+                        @click="openTopup(m)"
+                      >
+                        Top-Up
+                      </button>
+                      <button
+                        type="button"
+                        class="pt-btn-danger-outline"
+                        style="padding: 5px 10px; font-size: 12px;"
+                        :disabled="saving || !auth.can('members', 'delete')"
+                        @click="softDeleteMember(m)"
+                      >
+                        Arsip
+                      </button>
+                    </template>
                   </div>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
+        <PtPagination
+          v-model:page="membersDt.page.value"
+          :total-pages="membersDt.totalPages.value"
+          :total-items="membersDt.totalItems.value"
+          :start-item="membersDt.startItem.value"
+          :end-item="membersDt.endItem.value"
+        />
       </div>
     </div>
 
@@ -420,49 +486,43 @@
         <div class="pt-panel-header d-flex flex-wrap justify-content-between align-items-center gap-2">
           <div class="d-flex align-items-center gap-2">
             <span class="fw-semibold text-dark">Daftar Fisik Kartu RFID &amp; Kontrol Keamanan</span>
-            <span class="pt-tag">{{ filteredCards.length }} Kartu Terbit</span>
+            <span class="pt-tag">{{ cardsDt.totalItems.value }} Kartu Terbit</span>
           </div>
+        </div>
 
-          <div class="d-flex align-items-center gap-2">
-            <div class="input-group input-group-sm" style="width: 250px;">
-              <span class="input-group-text bg-white border-end-0">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              </span>
-              <input
-                v-model="cardSearchQuery"
-                type="text"
-                class="form-control border-start-0 ps-0"
-                placeholder="Cari UID kartu, nama pemilik..."
-              />
-            </div>
-            <select v-model="cardStatusFilter" class="form-select form-select-sm" style="width: 140px;">
+        <PtTableControls
+          v-model:per-page="cardsDt.perPage.value"
+          v-model:search="cardsDt.search.value"
+          :per-page-options="cardsDt.perPageOptions"
+          search-placeholder="Cari UID kartu, nama pemilik..."
+        >
+          <template #filters>
+            <select v-model="cardStatusFilter" class="form-select form-select-sm" style="width: 145px;">
               <option value="ALL">Semua Status</option>
               <option value="active">Aktif</option>
               <option value="blocked">Diblokir / Hilang</option>
             </select>
-          </div>
-        </div>
+          </template>
+        </PtTableControls>
 
         <div class="table-responsive">
           <table class="table pt-table align-middle mb-0">
             <thead>
               <tr>
-                <th>UID Kartu RFID</th>
-                <th>Pemilik Kartu</th>
+                <PtSortTh label="UID Kartu RFID" sort-key="card_uid" :active-key="cardsDt.sortKey.value" :dir="cardsDt.sortDir.value" @sort="cardsDt.toggleSort" />
+                <PtSortTh label="Pemilik Kartu" sort-key="member_name" :active-key="cardsDt.sortKey.value" :dir="cardsDt.sortDir.value" @sort="cardsDt.toggleSort" />
                 <th>Kontak</th>
-                <th>Saldo Wallet</th>
-                <th>Tanggal Terbit</th>
-                <th>Status Kartu</th>
+                <PtSortTh label="Saldo Wallet" sort-key="wallet_balance" :active-key="cardsDt.sortKey.value" :dir="cardsDt.sortDir.value" @sort="cardsDt.toggleSort" />
+                <PtSortTh label="Tanggal Terbit" sort-key="issued_at" :active-key="cardsDt.sortKey.value" :dir="cardsDt.sortDir.value" @sort="cardsDt.toggleSort" />
+                <PtSortTh label="Status Kartu" sort-key="status" :active-key="cardsDt.sortKey.value" :dir="cardsDt.sortDir.value" @sort="cardsDt.toggleSort" />
                 <th class="text-end">Tindakan</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-if="filteredCards.length === 0">
+              <tr v-if="cardsDt.paginatedRows.value.length === 0">
                 <td colspan="7" class="text-center text-muted py-4">Belum ada kartu RFID yang terdaftar.</td>
               </tr>
-              <tr v-for="c in filteredCards" :key="c.id">
+              <tr v-for="c in cardsDt.paginatedRows.value" :key="c.id">
                 <td>
                   <span class="pt-tag font-monospace fw-semibold text-dark bg-light border">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-1">
@@ -509,11 +569,24 @@
             </tbody>
           </table>
         </div>
+        <PtPagination
+          v-model:page="cardsDt.page.value"
+          :total-pages="cardsDt.totalPages.value"
+          :total-items="cardsDt.totalItems.value"
+          :start-item="cardsDt.startItem.value"
+          :end-item="cardsDt.endItem.value"
+        />
       </div>
     </div>
 
     <!-- Tab: Plans -->
     <div v-else-if="activeTab === 'plans'">
+      <div class="d-flex justify-content-end mb-2">
+        <div class="form-check form-switch mb-0">
+          <input id="plan-arch-switch" v-model="showArchived" class="form-check-input" type="checkbox" @change="loadData">
+          <label class="form-check-label small text-secondary" for="plan-arch-switch">Tampilkan Arsip</label>
+        </div>
+      </div>
       <div class="row g-3">
         <div v-if="plans.length === 0" class="col-12">
           <div class="pt-panel p-5 text-center text-muted">
@@ -522,13 +595,14 @@
         </div>
 
         <div v-for="pl in plans" :key="pl.id" class="col-md-6 col-lg-4">
-          <div class="pt-panel p-4 h-100 d-flex flex-column justify-content-between position-relative">
+          <div class="pt-panel p-4 h-100 d-flex flex-column justify-content-between position-relative" :class="{ 'opacity-75 bg-light': pl.is_deleted }">
             <div>
               <div class="d-flex justify-content-between align-items-center mb-2">
                 <span class="pt-dir-badge in">PAKET MEMBERSHIP</span>
                 <div class="d-flex align-items-center gap-1">
                   <span class="pt-tag">{{ pl.duration_days }} Hari</span>
-                  <span class="pt-status-badge" :class="pl.is_active ? 'allowed' : 'blocked'">
+                  <span v-if="pl.is_deleted" class="pt-status-badge blocked">Arsip</span>
+                  <span v-else class="pt-status-badge" :class="pl.is_active ? 'allowed' : 'blocked'">
                     {{ pl.is_active ? 'Aktif' : 'Nonaktif' }}
                   </span>
                 </div>
@@ -536,6 +610,9 @@
 
               <h5 class="fw-semibold text-dark mb-1">{{ pl.name }}</h5>
               <div class="fs-4 fw-bold text-dark my-2">{{ rupiah(pl.price) }}</div>
+              <div v-if="pl.deleted_at" class="text-danger mb-2" style="font-size: 11px;">
+                Diarsipkan: {{ formatDate(pl.deleted_at) }}
+              </div>
 
               <ul class="list-unstyled text-muted mb-0 mt-3 pt-3 border-top" style="font-size: 13px;">
                 <li class="mb-2 d-flex align-items-center gap-2">
@@ -568,24 +645,38 @@
             <!-- Plan Actions -->
             <div class="d-flex justify-content-end gap-2 pt-3 border-top mt-3">
               <button
+                v-if="pl.is_deleted"
                 type="button"
                 class="pt-btn-outline"
                 style="padding: 5px 12px; font-size: 12.5px;"
-                @click="openEditPlanModal(pl)"
+                :disabled="saving || !auth.can('membership_plans', 'update')"
+                @click="restorePlan(pl)"
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                </svg>
-                <span>Edit Paket</span>
+                Pulihkan
               </button>
-              <button
-                type="button"
-                class="btn btn-sm btn-outline-danger"
-                style="padding: 5px 12px; font-size: 12.5px;"
-                @click="deletePlan(pl)"
-              >
-                Hapus
-              </button>
+              <template v-else>
+                <button
+                  type="button"
+                  class="pt-btn-outline"
+                  style="padding: 5px 12px; font-size: 12.5px;"
+                  :disabled="!auth.can('membership_plans', 'update')"
+                  @click="openEditPlanModal(pl)"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                  </svg>
+                  <span>Edit Paket</span>
+                </button>
+                <button
+                  type="button"
+                  class="pt-btn-danger-outline"
+                  style="padding: 5px 12px; font-size: 12.5px;"
+                  :disabled="saving || !auth.can('membership_plans', 'delete')"
+                  @click="deletePlan(pl)"
+                >
+                  Arsip
+                </button>
+              </template>
             </div>
           </div>
         </div>
@@ -594,50 +685,112 @@
 
     <!-- Tab: Vouchers -->
     <div v-else class="pt-panel">
-      <div class="pt-panel-header d-flex justify-content-between align-items-center">
-        <span class="fw-semibold text-dark">Daftar Voucher &amp; Promo Diskon</span>
-        <span class="pt-tag">{{ vouchers.length }} Voucher</span>
+      <div class="pt-panel-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="d-flex align-items-center gap-2">
+          <span class="fw-semibold text-dark">Daftar Voucher &amp; Promo Diskon</span>
+          <span class="pt-tag">{{ vouchersDt.totalItems.value }} Voucher</span>
+        </div>
+        <div class="form-check form-switch mb-0">
+          <input id="vch-arch-switch" v-model="showArchived" class="form-check-input" type="checkbox" @change="loadData">
+          <label class="form-check-label small text-secondary" for="vch-arch-switch">Tampilkan Arsip</label>
+        </div>
       </div>
+      <PtTableControls
+        v-model:per-page="vouchersDt.perPage.value"
+        v-model:search="vouchersDt.search.value"
+        :per-page-options="vouchersDt.perPageOptions"
+        search-placeholder="Cari kode atau nama voucher..."
+      />
       <div class="table-responsive">
         <table class="table pt-table align-middle mb-0">
           <thead>
             <tr>
-              <th>Kode Voucher</th>
-              <th>Nama Program Promo</th>
+              <PtSortTh label="Kode Voucher" sort-key="code" :active-key="vouchersDt.sortKey.value" :dir="vouchersDt.sortDir.value" @sort="vouchersDt.toggleSort" />
+              <PtSortTh label="Nama Program Promo" sort-key="name" :active-key="vouchersDt.sortKey.value" :dir="vouchersDt.sortDir.value" @sort="vouchersDt.toggleSort" />
               <th>Tipe Potongan</th>
-              <th>Nilai Diskon</th>
+              <PtSortTh label="Nilai Diskon" sort-key="discount_value" :active-key="vouchersDt.sortKey.value" :dir="vouchersDt.sortDir.value" @sort="vouchersDt.toggleSort" />
               <th>Min. Transaksi</th>
               <th>Penggunaan</th>
-              <th class="text-end">Status</th>
+              <PtSortTh label="Status" sort-key="is_active" :active-key="vouchersDt.sortKey.value" :dir="vouchersDt.sortDir.value" @sort="vouchersDt.toggleSort" />
+              <th class="text-end">Tindakan</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-if="vouchers.length === 0">
-              <td colspan="7" class="text-center text-muted py-4">Belum ada voucher promo.</td>
+            <tr v-if="vouchersDt.paginatedRows.value.length === 0">
+              <td colspan="8" class="text-center text-muted py-4">Belum ada voucher promo.</td>
             </tr>
-            <tr v-for="v in vouchers" :key="v.id">
+            <tr v-for="v in vouchersDt.paginatedRows.value" :key="v.id" :class="{ 'opacity-75 bg-light': v.is_deleted }">
               <td><span class="pt-tag font-monospace">{{ v.code }}</span></td>
-              <td class="fw-medium text-dark">{{ v.name }}</td>
+              <td>
+                <div class="fw-medium text-dark">{{ v.name }}</div>
+                <div v-if="v.deleted_at" class="text-danger" style="font-size: 10.5px;">
+                  Diarsipkan: {{ formatDate(v.deleted_at) }}
+                </div>
+              </td>
               <td>{{ (v.discount_type === 'percent' || v.discount_type === 'percentage') ? 'Persentase (%)' : 'Nominal (Rp)' }}</td>
               <td class="fw-semibold text-dark">
                 {{ (v.discount_type === 'percent' || v.discount_type === 'percentage') ? Number(v.discount_value) + '%' : rupiah(v.discount_value) }}
               </td>
-              <td>{{ rupiah(v.min_order_amount) }}</td>
-              <td>{{ v.used_count }} / {{ v.quota || 'Tanpa Batas' }}</td>
+              <td>{{ rupiah(v.min_order_amount ?? v.min_purchase ?? 0) }}</td>
+              <td>{{ v.used_count }} / {{ v.quota || v.usage_limit || 'Tanpa Batas' }}</td>
+              <td>
+                <span v-if="v.is_deleted" class="pt-status-badge blocked">Arsip</span>
+                <span v-else class="pt-status-badge" :class="v.is_active === 0 ? 'blocked' : 'allowed'">
+                  {{ v.is_active === 0 ? 'Nonaktif' : 'Aktif' }}
+                </span>
+              </td>
               <td class="text-end">
-                <span class="pt-status-badge allowed">Aktif</span>
+                <div class="d-inline-flex gap-1">
+                  <button
+                    v-if="v.is_deleted"
+                    type="button"
+                    class="pt-btn-outline"
+                    style="padding: 4px 10px; font-size: 12px;"
+                    :disabled="saving || !auth.can('vouchers', 'update')"
+                    @click="restoreVoucher(v)"
+                  >
+                    Pulihkan
+                  </button>
+                  <template v-else>
+                    <button
+                      type="button"
+                      class="pt-btn-outline"
+                      style="padding: 4px 10px; font-size: 12px;"
+                      :disabled="!auth.can('vouchers', 'update')"
+                      @click="openEditVoucherModal(v)"
+                    >
+                      Ubah
+                    </button>
+                    <button
+                      type="button"
+                      class="pt-btn-danger-outline"
+                      style="padding: 4px 10px; font-size: 12px;"
+                      :disabled="saving || !auth.can('vouchers', 'delete')"
+                      @click="softDeleteVoucher(v)"
+                    >
+                      Arsip
+                    </button>
+                  </template>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <PtPagination
+        v-model:page="vouchersDt.page.value"
+        :total-pages="vouchersDt.totalPages.value"
+        :total-items="vouchersDt.totalItems.value"
+        :start-item="vouchersDt.startItem.value"
+        :end-item="vouchersDt.endItem.value"
+      />
     </div>
 
     <!-- Modal: Member -->
-    <div v-if="showMemberModal" class="pt-modal-backdrop">
+    <div v-if="showMemberModal" class="pt-modal-backdrop" @click.self="showMemberModal = false">
       <div class="pt-panel" style="max-width: 480px; width: 100%;">
         <div class="pt-panel-header d-flex justify-content-between align-items-center">
-          <span class="fw-semibold text-dark">Registrasi Member Baru</span>
+          <span class="fw-semibold text-dark">{{ editingMemberId ? 'Ubah Data Member' : 'Registrasi Member Baru' }}</span>
           <button type="button" class="btn-close btn-sm" @click="showMemberModal = false" />
         </div>
         <div class="p-3">
@@ -650,7 +803,7 @@
               <label class="form-label small fw-semibold">No. Telepon (WhatsApp)</label>
               <input v-model.trim="memberForm.phone" type="text" class="form-control" placeholder="0812...">
             </div>
-            <div class="col-6">
+            <div class="col-6" v-if="!editingMemberId">
               <label class="form-label small fw-semibold">Tier Membership</label>
               <select v-model="memberForm.tier" class="form-select">
                 <option value="REGULAR">REGULAR (Diskon 5%)</option>
@@ -659,74 +812,117 @@
                 <option value="PLATINUM">PLATINUM (Diskon 20%)</option>
               </select>
             </div>
+            <div class="col-6" v-else>
+              <label class="form-label small fw-semibold">Status Member</label>
+              <select v-model="memberForm.status" class="form-select">
+                <option value="active">Aktif</option>
+                <option value="inactive">Nonaktif</option>
+              </select>
+            </div>
           </div>
           <div class="mb-2">
             <label class="form-label small fw-semibold">Email (Opsional)</label>
             <input v-model.trim="memberForm.email" type="email" class="form-control" placeholder="member@email.com">
           </div>
-          <div class="row g-2 mb-3">
-            <div class="col-6">
-              <label class="form-label small fw-semibold">UID Kartu RFID</label>
-              <input v-model.trim="memberForm.card_uid" type="text" class="form-control font-monospace" placeholder="Scan UID kartu...">
-            </div>
-            <div class="col-6">
-              <label class="form-label small fw-semibold">Saldo Awal Deposit (Rp)</label>
-              <input v-model.number="memberForm.initial_balance" type="number" step="50000" class="form-control">
-            </div>
-          </div>
-
-          <!-- Daftar Anak Member -->
-          <div class="border-top pt-2 mb-3">
-            <div class="d-flex justify-content-between align-items-center mb-2">
-              <label class="form-label small fw-semibold m-0">Daftar Nama Anak &amp; Umur (Tampil di Kasir &amp; Timer)</label>
-              <button
-                type="button"
-                class="btn btn-xs btn-outline-primary py-0 px-2 fw-semibold"
-                style="font-size: 11.5px; border-radius: 99px;"
-                @click="memberForm.children.push({ name: '', age: 5 })"
-              >
-                + Tambah Anak
-              </button>
-            </div>
-            <div
-              v-for="(ch, idx) in memberForm.children"
-              :key="idx"
-              class="d-flex gap-2 align-items-center mb-2"
-            >
+          <template v-if="!editingMemberId">
+            <div class="mb-2">
+              <label class="form-label small fw-semibold">Foto Selfie Member (Opsional)</label>
               <input
-                v-model.trim="ch.name"
-                type="text"
-                class="form-control form-control-sm"
-                :placeholder="`Nama Anak #${idx + 1}`"
+                ref="memberGalleryInputRef"
+                type="file"
+                accept="image/*"
+                class="d-none"
+                @change="onMemberPhotoSelected"
               >
-              <div class="input-group input-group-sm" style="max-width: 110px;">
-                <input
-                  v-model.number="ch.age"
-                  type="number"
-                  min="1"
-                  max="17"
-                  class="form-control text-center"
+              <div class="d-flex flex-wrap align-items-center gap-2">
+                <img
+                  v-if="memberForm.photo_url"
+                  :src="memberForm.photo_url"
+                  alt="Preview"
+                  class="rounded-circle border flex-shrink-0"
+                  style="width: 40px; height: 40px; object-fit: cover;"
                 >
-                <span class="input-group-text">Thn</span>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline-primary fw-semibold"
+                  @click="showMemberCameraModal = true"
+                >
+                  {{ memberForm.photo_url ? 'Ganti Foto' : 'Ambil Foto Selfie' }}
+                </button>
+                <button
+                  v-if="memberForm.photo_url"
+                  type="button"
+                  class="btn btn-sm btn-link text-danger p-0 ms-1"
+                  @click="memberForm.photo_url = ''"
+                >
+                  Hapus
+                </button>
               </div>
-              <button
-                v-if="memberForm.children.length > 1"
-                type="button"
-                class="btn btn-sm btn-outline-danger py-1 px-2"
-                @click="memberForm.children.splice(idx, 1)"
-              >
-                ✕
-              </button>
             </div>
-          </div>
+            <div class="row g-2 mb-3">
+              <div class="col-6">
+                <label class="form-label small fw-semibold">UID Kartu RFID</label>
+                <input v-model.trim="memberForm.card_uid" type="text" class="form-control font-monospace" placeholder="Scan UID kartu...">
+              </div>
+              <div class="col-6">
+                <label class="form-label small fw-semibold">Saldo Awal Deposit (Rp)</label>
+                <input v-model.number="memberForm.initial_balance" type="number" step="50000" class="form-control">
+              </div>
+            </div>
 
-          <div class="d-flex justify-content-end gap-2">
+            <!-- Daftar Anak Member -->
+            <div class="border-top pt-2 mb-3">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <label class="form-label small fw-semibold m-0">Daftar Nama Anak &amp; Umur (Tampil di Kasir &amp; Timer)</label>
+                <button
+                  type="button"
+                  class="btn btn-xs btn-outline-primary py-0 px-2 fw-semibold"
+                  style="font-size: 11.5px; border-radius: 99px;"
+                  @click="memberForm.children.push({ name: '', age: 5 })"
+                >
+                  + Tambah Anak
+                </button>
+              </div>
+              <div
+                v-for="(ch, idx) in memberForm.children"
+                :key="idx"
+                class="d-flex gap-2 align-items-center mb-2"
+              >
+                <input
+                  v-model.trim="ch.name"
+                  type="text"
+                  class="form-control form-control-sm"
+                  :placeholder="`Nama Anak #${idx + 1}`"
+                >
+                <div class="input-group input-group-sm" style="max-width: 110px;">
+                  <input
+                    v-model.number="ch.age"
+                    type="number"
+                    min="1"
+                    max="17"
+                    class="form-control text-center"
+                  >
+                  <span class="input-group-text">Thn</span>
+                </div>
+                <button
+                  v-if="memberForm.children.length > 1"
+                  type="button"
+                  class="btn btn-sm btn-outline-danger py-1 px-2"
+                  @click="memberForm.children.splice(idx, 1)"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <div class="d-flex justify-content-end gap-2 pt-2">
             <button type="button" class="pt-btn-outline" @click="showMemberModal = false">Batal</button>
             <button
               type="button"
               class="pt-btn-primary"
               :disabled="!memberForm.full_name || !memberForm.phone || saving"
-              @click="createMember"
+              @click="saveMember"
             >
               {{ saving ? 'Menyimpan...' : 'Simpan Member' }}
             </button>
@@ -971,10 +1167,10 @@
     </div>
 
     <!-- Modal: Voucher -->
-    <div v-if="showVoucherModal" class="pt-modal-backdrop">
+    <div v-if="showVoucherModal" class="pt-modal-backdrop" @click.self="showVoucherModal = false">
       <div class="pt-panel" style="max-width: 460px; width: 100%;">
         <div class="pt-panel-header d-flex justify-content-between align-items-center">
-          <span class="fw-semibold text-dark">Tambah Voucher Diskon</span>
+          <span class="fw-semibold text-dark">{{ editingVoucherId ? 'Ubah Voucher Diskon' : 'Tambah Voucher Diskon' }}</span>
           <button type="button" class="btn-close btn-sm" @click="showVoucherModal = false" />
         </div>
         <div class="p-3">
@@ -986,7 +1182,7 @@
             <label class="form-label small fw-semibold">Nama Program Promo</label>
             <input v-model.trim="voucherForm.name" type="text" class="form-control" placeholder="Nama program promo">
           </div>
-          <div class="row g-2 mb-3">
+          <div class="row g-2 mb-2">
             <div class="col-6">
               <label class="form-label small fw-semibold">Tipe Potongan</label>
               <select v-model="voucherForm.discount_type" class="form-select">
@@ -999,13 +1195,27 @@
               <input v-model.number="voucherForm.discount_value" type="number" class="form-control">
             </div>
           </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Min. Pembelian (Rp)</label>
+              <input v-model.number="voucherForm.min_purchase" type="number" step="10000" min="0" class="form-control">
+            </div>
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Kuota Pemakaian</label>
+              <input v-model.number="voucherForm.usage_limit" type="number" min="1" class="form-control">
+            </div>
+          </div>
+          <div v-if="editingVoucherId" class="form-check form-switch mb-3">
+            <input id="vch-active" v-model="voucherForm.is_active" type="checkbox" class="form-check-input">
+            <label for="vch-active" class="form-check-label small fw-medium">Status Voucher Aktif</label>
+          </div>
           <div class="d-flex justify-content-end gap-2">
             <button type="button" class="pt-btn-outline" @click="showVoucherModal = false">Batal</button>
             <button
               type="button"
               class="pt-btn-primary"
               :disabled="!voucherForm.code || !voucherForm.name || saving"
-              @click="createVoucher"
+              @click="saveVoucher"
             >
               {{ saving ? 'Menyimpan...' : 'Simpan Voucher' }}
             </button>
@@ -1013,6 +1223,19 @@
         </div>
       </div>
     </div>
+
+    <PhotoPreviewModal
+      :photo-url="previewPhoto?.url || ''"
+      :title="previewPhoto?.title || ''"
+      :subtitle="previewPhoto?.subtitle || ''"
+      @close="previewPhoto = null"
+    />
+
+    <SelfieCameraModal
+      v-model="showMemberCameraModal"
+      @captured="url => (memberForm.photo_url = url)"
+      @fallback-gallery="() => memberGalleryInputRef?.click()"
+    />
   </div>
 </template>
 
@@ -1021,8 +1244,22 @@ import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '@/utils/posApi'
 import { rupiah } from '@/utils/format'
+import { compressSelfieFile } from '@/utils/photoCompress'
+import { usePosAuthStore } from '@/stores/posAuth'
+import { useDataTable } from '@/composables/useDataTable'
+import PtTableControls from '@/components/PosLayout/PtTableControls.vue'
+import PtPagination from '@/components/PosLayout/PtPagination.vue'
+import PtSortTh from '@/components/PosLayout/PtSortTh.vue'
+import PhotoPreviewModal from '@/components/PosLayout/PhotoPreviewModal.vue'
+import SelfieCameraModal from '@/components/PosLayout/SelfieCameraModal.vue'
+
+const previewPhoto = ref(null)
+const showMemberCameraModal = ref(false)
+const memberGalleryInputRef = ref(null)
 
 const route = useRoute()
+const auth = usePosAuthStore()
+const showArchived = ref(false)
 
 function resolveTab(p) {
   if (p.includes('member-cards')) return 'cards'
@@ -1055,7 +1292,6 @@ const pageSubtitle = computed(() => {
 })
 
 // Tab Members CRM state
-const memberSearchQuery = ref('')
 const memberTierFilter = ref('ALL')
 
 const filteredMembers = computed(() => {
@@ -1063,16 +1299,13 @@ const filteredMembers = computed(() => {
   if (memberTierFilter.value !== 'ALL') {
     list = list.filter(m => (m.tier || m.tier_name || 'REGULAR').toUpperCase() === memberTierFilter.value)
   }
-  if (memberSearchQuery.value) {
-    const q = memberSearchQuery.value.toLowerCase()
-    list = list.filter(m =>
-      (m.full_name || '').toLowerCase().includes(q) ||
-      (m.member_code || '').toLowerCase().includes(q) ||
-      (m.phone || '').toLowerCase().includes(q) ||
-      (m.card_uid || '').toLowerCase().includes(q)
-    )
-  }
   return list
+})
+
+const membersDt = useDataTable(filteredMembers, {
+  defaultSortKey: 'id',
+  defaultSortDir: 'desc',
+  searchFields: ['full_name', 'member_code', 'phone', 'card_uid', 'email']
 })
 
 const linkedCardsCount = computed(() => {
@@ -1084,7 +1317,6 @@ const totalWalletBalance = computed(() => {
 })
 
 // Tab Cards Terminal state
-const cardSearchQuery = ref('')
 const cardStatusFilter = ref('ALL')
 const terminalInputUid = ref('')
 const terminalCard = ref(null)
@@ -1096,16 +1328,19 @@ const filteredCards = computed(() => {
   if (cardStatusFilter.value !== 'ALL') {
     list = list.filter(c => c.status === cardStatusFilter.value)
   }
-  if (cardSearchQuery.value) {
-    const q = cardSearchQuery.value.toLowerCase()
-    list = list.filter(c =>
-      (c.card_uid || '').toLowerCase().includes(q) ||
-      (c.member_name || '').toLowerCase().includes(q) ||
-      (c.member_code || '').toLowerCase().includes(q) ||
-      (c.member_phone || '').toLowerCase().includes(q)
-    )
-  }
   return list
+})
+
+const cardsDt = useDataTable(filteredCards, {
+  defaultSortKey: 'card_uid',
+  defaultSortDir: 'asc',
+  searchFields: ['card_uid', 'member_name', 'member_code', 'member_phone']
+})
+
+const vouchersDt = useDataTable(vouchers, {
+  defaultSortKey: 'code',
+  defaultSortDir: 'asc',
+  searchFields: ['code', 'name']
 })
 
 function quickSelectCard(c) {
@@ -1200,15 +1435,28 @@ const topupAmount = ref(100000)
 const memberChildrenTarget = ref(null)
 const memberChildrenList = ref([{ name: '', age: 5 }])
 
+const editingMemberId = ref(null)
 const memberForm = reactive({
   full_name: '',
   phone: '',
   email: '',
+  photo_url: '',
   tier: 'SILVER',
+  status: 'active',
   card_uid: '',
   initial_balance: 100000,
   children: [{ name: '', age: 5 }]
 })
+
+async function onMemberPhotoSelected(e) {
+  const file = e.target.files?.[0]
+  if (!file) return
+  try {
+    memberForm.photo_url = await compressSelfieFile(file)
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message || 'Gagal memproses foto.' }
+  }
+}
 
 const cardForm = reactive({
   member_id: null,
@@ -1224,13 +1472,15 @@ const planForm = reactive({
   is_active: 1
 })
 
+const editingVoucherId = ref(null)
 const voucherForm = reactive({
   code: '',
   name: '',
   discount_type: 'percentage',
   discount_value: 15,
-  min_order_amount: 100000,
-  quota: 100
+  min_purchase: 100000,
+  usage_limit: 100,
+  is_active: true
 })
 
 function openIssueCardModal() {
@@ -1303,11 +1553,24 @@ async function submitPlan() {
 }
 
 async function deletePlan(pl) {
-  if (!window.confirm(`Yakin ingin menghapus paket "${pl.name}"?`)) return
+  if (!window.confirm(`Arsipkan paket "${pl.name}" (soft delete)?`)) return
   saving.value = true
   try {
     const res = await api(`/admin/membership-plans/${pl.id}`, { method: 'DELETE' })
-    feedback.value = { type: 'success', text: res.message || 'Paket membership berhasil dihapus.' }
+    feedback.value = { type: 'success', text: res.message || 'Paket membership berhasil diarsipkan.' }
+    await loadData()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function restorePlan(pl) {
+  saving.value = true
+  try {
+    const res = await api(`/admin/membership-plans/${pl.id}/restore`, { method: 'POST' })
+    feedback.value = { type: 'success', text: res.message || `Paket "${pl.name}" berhasil dipulihkan.` }
     await loadData()
   } catch (err) {
     feedback.value = { type: 'danger', text: err.message }
@@ -1333,7 +1596,8 @@ function formatDate(dt) {
 async function loadData() {
   loading.value = true
   try {
-    const res = await api('/admin/members-promo')
+    const qs = showArchived.value ? '?include_deleted=1' : ''
+    const res = await api(`/admin/members-promo${qs}`)
     if (res.success && res.data) {
       members.value = res.data.members || []
       cards.value = res.data.cards || []
@@ -1370,21 +1634,86 @@ async function loadData() {
   }
 }
 
-async function createMember() {
+function openCreateMemberModal() {
+  editingMemberId.value = null
+  memberForm.full_name = ''
+  memberForm.phone = ''
+  memberForm.email = ''
+  memberForm.photo_url = ''
+  memberForm.tier = 'SILVER'
+  memberForm.status = 'active'
+  memberForm.card_uid = ''
+  memberForm.initial_balance = 100000
+  memberForm.children = [{ name: '', age: 5 }]
+  showMemberModal.value = true
+}
+
+function openEditMemberModal(m) {
+  editingMemberId.value = m.id
+  memberForm.full_name = m.full_name || m.name || ''
+  memberForm.phone = m.phone || ''
+  memberForm.email = m.email || ''
+  memberForm.status = m.status === 'inactive' ? 'inactive' : 'active'
+  showMemberModal.value = true
+}
+
+async function saveMember() {
   saving.value = true
   try {
-    const validChildren = (memberForm.children || []).filter(c => String(c.name || '').trim().length > 0)
-    await api('/admin/members', {
-      method: 'POST',
-      body: { ...memberForm, children: validChildren }
-    })
-    showMemberModal.value = false
-    memberForm.full_name = ''
-    memberForm.phone = ''
-    memberForm.email = ''
-    memberForm.card_uid = ''
-    memberForm.children = [{ name: '', age: 5 }]
-    feedback.value = { type: 'success', text: 'Member baru beserta data anak berhasil didaftarkan.' }
+    if (editingMemberId.value) {
+      const res = await api(`/admin/members/${editingMemberId.value}`, {
+        method: 'PUT',
+        body: {
+          name: memberForm.full_name,
+          phone: memberForm.phone,
+          email: memberForm.email,
+          status: memberForm.status
+        }
+      })
+      showMemberModal.value = false
+      feedback.value = { type: 'success', text: res.message || `Data member ${memberForm.full_name} berhasil diperbarui.` }
+    } else {
+      const validChildren = (memberForm.children || []).filter(c => String(c.name || '').trim().length > 0)
+      await api('/admin/members', {
+        method: 'POST',
+        body: { ...memberForm, children: validChildren }
+      })
+      showMemberModal.value = false
+      memberForm.full_name = ''
+      memberForm.phone = ''
+      memberForm.email = ''
+      memberForm.photo_url = ''
+      memberForm.card_uid = ''
+      memberForm.children = [{ name: '', age: 5 }]
+      feedback.value = { type: 'success', text: 'Member baru beserta data anak berhasil didaftarkan.' }
+    }
+    await loadData()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function softDeleteMember(m) {
+  if (!window.confirm(`Arsipkan data member "${m.full_name}" (${m.member_code})?`)) return
+  saving.value = true
+  try {
+    const res = await api(`/admin/members/${m.id}`, { method: 'DELETE' })
+    feedback.value = { type: 'success', text: res.message || `Member ${m.full_name} berhasil diarsipkan.` }
+    await loadData()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function restoreMember(m) {
+  saving.value = true
+  try {
+    const res = await api(`/admin/members/${m.id}/restore`, { method: 'POST' })
+    feedback.value = { type: 'success', text: res.message || `Member ${m.full_name} berhasil dipulihkan.` }
     await loadData()
   } catch (err) {
     feedback.value = { type: 'danger', text: err.message }
@@ -1449,12 +1778,76 @@ async function submitTopup() {
   }
 }
 
-async function createVoucher() {
+function openCreateVoucherModal() {
+  editingVoucherId.value = null
+  voucherForm.code = ''
+  voucherForm.name = ''
+  voucherForm.discount_type = 'percentage'
+  voucherForm.discount_value = 15
+  voucherForm.min_purchase = 100000
+  voucherForm.usage_limit = 100
+  voucherForm.is_active = true
+  showVoucherModal.value = true
+}
+
+function openEditVoucherModal(v) {
+  editingVoucherId.value = v.id
+  voucherForm.code = v.code || ''
+  voucherForm.name = v.name || ''
+  voucherForm.discount_type = (v.discount_type === 'fixed') ? 'fixed' : 'percentage'
+  voucherForm.discount_value = Number(v.discount_value || 0)
+  voucherForm.min_purchase = Number(v.min_order_amount ?? v.min_purchase ?? 0)
+  voucherForm.usage_limit = Number(v.quota ?? v.usage_limit ?? 100)
+  voucherForm.is_active = v.is_active !== 0 && v.is_active !== false
+  showVoucherModal.value = true
+}
+
+async function saveVoucher() {
   saving.value = true
   try {
-    await api('/admin/vouchers', { method: 'POST', body: { ...voucherForm } })
+    const payload = {
+      code: voucherForm.code,
+      name: voucherForm.name,
+      discount_type: voucherForm.discount_type === 'fixed' ? 'fixed' : 'percent',
+      discount_value: voucherForm.discount_value,
+      min_purchase: voucherForm.min_purchase,
+      usage_limit: voucherForm.usage_limit,
+      is_active: voucherForm.is_active
+    }
+    const isEdit = Boolean(editingVoucherId.value)
+    const res = await api(isEdit ? `/admin/vouchers/${editingVoucherId.value}` : '/admin/vouchers', {
+      method: isEdit ? 'PUT' : 'POST',
+      body: payload
+    })
     showVoucherModal.value = false
-    feedback.value = { type: 'success', text: `Voucher ${voucherForm.code} berhasil ditambahkan.` }
+    feedback.value = { type: 'success', text: res.message || `Voucher ${voucherForm.code} berhasil disimpan.` }
+    await loadData()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function softDeleteVoucher(v) {
+  if (!window.confirm(`Arsipkan voucher "${v.code}" (${v.name})?`)) return
+  saving.value = true
+  try {
+    const res = await api(`/admin/vouchers/${v.id}`, { method: 'DELETE' })
+    feedback.value = { type: 'success', text: res.message || `Voucher ${v.code} berhasil diarsipkan.` }
+    await loadData()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function restoreVoucher(v) {
+  saving.value = true
+  try {
+    const res = await api(`/admin/vouchers/${v.id}/restore`, { method: 'POST' })
+    feedback.value = { type: 'success', text: res.message || `Voucher ${v.code} berhasil dipulihkan.` }
     await loadData()
   } catch (err) {
     feedback.value = { type: 'danger', text: err.message }
@@ -1705,5 +2098,29 @@ onMounted(loadData)
   justify-content: center;
   z-index: 1055;
   padding: 16px;
+}
+
+.pt-btn-danger-outline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #dc2626;
+  background: #ffffff;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+
+.pt-btn-danger-outline:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.pt-btn-danger-outline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

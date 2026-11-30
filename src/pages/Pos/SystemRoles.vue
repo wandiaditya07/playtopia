@@ -20,12 +20,26 @@
           v-if="activeTab === 'matrix'"
           type="button"
           class="pt-btn-primary"
+          :disabled="!auth.can('system.roles', 'create')"
           @click="openCreateRoleModal"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
           </svg>
           Tambah Role Baru
+        </button>
+
+        <button
+          v-if="activeTab === 'menus'"
+          type="button"
+          class="pt-btn-primary"
+          :disabled="!auth.can('system.menus', 'create')"
+          @click="openCreateMenuModal"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          Tambah Menu Baru
         </button>
 
         <button
@@ -58,17 +72,33 @@
 
     <!-- Tab: RBAC Matrix -->
     <div v-if="activeTab === 'matrix'" class="row g-3">
-      <!-- Role Selector Cards -->
       <div class="col-12">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+          <div class="d-flex align-items-center gap-2">
+            <input
+              v-model.trim="roleSearch"
+              type="text"
+              class="form-control form-control-sm"
+              style="width: 240px;"
+              placeholder="Cari nama group / role..."
+            >
+            <div class="form-check form-switch mb-0 ms-1">
+              <input id="role-arch-switch" v-model="showArchived" class="form-check-input" type="checkbox" @change="loadMatrix">
+              <label class="form-check-label small text-secondary" for="role-arch-switch">Tampilkan Arsip</label>
+            </div>
+          </div>
+          <span class="text-muted small">{{ filteredRoles.length }} / {{ roles.length }} Group Role</span>
+        </div>
+
         <div class="row g-3">
           <div
-            v-for="r in roles"
+            v-for="r in filteredRoles"
             :key="r.id"
             class="col-md-6 col-xl-4"
           >
             <div
               class="pt-role-card h-100 d-flex flex-column justify-content-between"
-              :class="{ active: selectedRoleId === r.id }"
+              :class="{ active: selectedRoleId === r.id, 'opacity-75': r.is_deleted }"
               role="button"
               tabindex="0"
               @click="selectedRoleId = r.id"
@@ -78,6 +108,13 @@
                   <div class="d-flex align-items-center gap-2">
                     <span class="pt-tag">Role #{{ r.id }}</span>
                     <span
+                      v-if="r.is_deleted"
+                      class="pt-role-type-badge archived"
+                    >
+                      Arsip
+                    </span>
+                    <span
+                      v-else
                       class="pt-role-type-badge"
                       :class="isSystemRole(r) ? 'system' : 'custom'"
                     >
@@ -89,24 +126,50 @@
                     <button
                       type="button"
                       class="pt-icon-btn"
-                      title="Ubah Informasi Role"
-                      @click="openEditRoleModal(r)"
+                      title="Detail Role & Anggota"
+                      @click="openRoleDetailModal(r)"
                     >
                       <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                        <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
                       </svg>
                     </button>
                     <button
-                      v-if="!isSystemRole(r)"
+                      v-if="r.is_deleted"
                       type="button"
-                      class="pt-icon-btn danger"
-                      title="Hapus Role Custom"
-                      @click="confirmDeleteRole(r)"
+                      class="pt-icon-btn"
+                      title="Pulihkan Role"
+                      :disabled="!auth.can('system.roles', 'update')"
+                      @click="restoreRole(r)"
                     >
                       <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                        <polyline points="1 4 1 10 7 10" /><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
                       </svg>
                     </button>
+                    <template v-else>
+                      <button
+                        type="button"
+                        class="pt-icon-btn"
+                        title="Ubah Informasi Role"
+                        :disabled="!auth.can('system.roles', 'update')"
+                        @click="openEditRoleModal(r)"
+                      >
+                        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                        </svg>
+                      </button>
+                      <button
+                        v-if="!isSystemRole(r)"
+                        type="button"
+                        class="pt-icon-btn danger"
+                        title="Arsipkan Role Custom (Soft Delete)"
+                        :disabled="!auth.can('system.roles', 'delete')"
+                        @click="confirmDeleteRole(r)"
+                      >
+                        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                        </svg>
+                      </button>
+                    </template>
                   </div>
                 </div>
 
@@ -429,25 +492,41 @@
 
     <!-- TAB 2: STRUKTUR GRUP MENU -->
     <div v-else class="pt-panel">
-      <div class="pt-panel-header d-flex justify-content-between align-items-center">
-        <span class="fw-semibold text-dark">Daftar Modul &amp; Struktur Navigasi</span>
-        <span class="pt-tag">{{ menus.length }} Modul</span>
+      <div class="pt-panel-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="d-flex align-items-center gap-2">
+          <span class="fw-semibold text-dark">Daftar Modul &amp; Struktur Navigasi</span>
+          <span class="pt-tag">{{ menusDt.totalItems.value }} Modul</span>
+        </div>
+        <div class="form-check form-switch mb-0">
+          <input id="menu-arch-switch" v-model="showArchived" class="form-check-input" type="checkbox" @change="loadMatrix">
+          <label class="form-check-label small text-secondary" for="menu-arch-switch">Tampilkan Arsip</label>
+        </div>
       </div>
+      <PtTableControls
+        v-model:per-page="menusDt.perPage.value"
+        v-model:search="menusDt.search.value"
+        :per-page-options="menusDt.perPageOptions"
+        search-placeholder="Cari nama modul, kode, route..."
+      />
       <div class="table-responsive">
         <table class="table pt-table align-middle mb-0">
           <thead>
             <tr>
-              <th style="width: 70px;">ID</th>
-              <th style="width: 120px;">Tipe</th>
-              <th>Nama Modul</th>
-              <th>Kode</th>
-              <th style="width: 110px;">Urutan</th>
-              <th style="width: 140px;">Status</th>
-              <th class="text-end" style="width: 110px;">Tindakan</th>
+              <PtSortTh label="ID" sort-key="id" :active-key="menusDt.sortKey.value" :dir="menusDt.sortDir.value" style="width: 70px;" @sort="menusDt.toggleSort" />
+              <PtSortTh label="Tipe" sort-key="is_group" :active-key="menusDt.sortKey.value" :dir="menusDt.sortDir.value" style="width: 110px;" @sort="menusDt.toggleSort" />
+              <PtSortTh label="Nama Modul" sort-key="label" :active-key="menusDt.sortKey.value" :dir="menusDt.sortDir.value" style="min-width: 190px;" @sort="menusDt.toggleSort" />
+              <PtSortTh label="Kode" sort-key="code" :active-key="menusDt.sortKey.value" :dir="menusDt.sortDir.value" @sort="menusDt.toggleSort" />
+              <PtSortTh label="Route URL" sort-key="route" :active-key="menusDt.sortKey.value" :dir="menusDt.sortDir.value" style="min-width: 170px;" @sort="menusDt.toggleSort" />
+              <PtSortTh label="Urutan" sort-key="sort_order" :active-key="menusDt.sortKey.value" :dir="menusDt.sortDir.value" style="width: 90px;" @sort="menusDt.toggleSort" />
+              <th style="width: 120px;">Status</th>
+              <th class="text-end" style="width: 165px;">Tindakan</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="m in menus" :key="m.id">
+            <tr v-if="menusDt.paginatedRows.value.length === 0">
+              <td colspan="8" class="text-center text-muted py-4">Tidak ada modul menu sesuai pencarian.</td>
+            </tr>
+            <tr v-for="m in menusDt.paginatedRows.value" :key="m.id" :class="{ 'opacity-75 bg-light': m.is_deleted }">
               <td class="text-muted">#{{ m.id }}</td>
               <td>
                 <span class="pt-dir-badge" :class="m.is_group ? 'in' : 'out'">
@@ -459,18 +538,33 @@
                   v-model="m.label"
                   type="text"
                   class="form-control form-control-sm fw-medium"
+                  :disabled="m.is_deleted"
                 >
+                <div v-if="m.deleted_at" class="text-danger mt-1" style="font-size: 10.5px;">
+                  Arsip: {{ String(m.deleted_at).slice(0, 19).replace('T', ' ') }}
+                </div>
               </td>
               <td class="font-monospace text-muted" style="font-size: 12px;">{{ m.code }}</td>
+              <td>
+                <input
+                  v-model="m.route"
+                  type="text"
+                  class="form-control form-control-sm font-monospace"
+                  placeholder="(Header Grup)"
+                  :disabled="m.is_group || m.is_deleted"
+                >
+              </td>
               <td>
                 <input
                   v-model.number="m.sort_order"
                   type="number"
                   class="form-control form-control-sm"
+                  :disabled="m.is_deleted"
                 >
               </td>
               <td>
-                <div class="form-check form-switch mb-0">
+                <span v-if="m.is_deleted" class="pt-status-pill inactive">Arsip</span>
+                <div v-else class="form-check form-switch mb-0">
                   <input
                     v-model="m.is_active_bool"
                     type="checkbox"
@@ -480,20 +574,50 @@
                 </div>
               </td>
               <td class="text-end">
-                <button
-                  type="button"
-                  class="pt-btn-outline"
-                  style="padding: 4px 10px; font-size: 12px;"
-                  :disabled="savingMenuId === m.id"
-                  @click="saveMenuRow(m)"
-                >
-                  {{ savingMenuId === m.id ? '...' : 'Simpan' }}
-                </button>
+                <div class="d-inline-flex gap-1">
+                  <button
+                    v-if="m.is_deleted"
+                    type="button"
+                    class="pt-btn-outline"
+                    style="padding: 4px 10px; font-size: 12px;"
+                    :disabled="savingMenuId === m.id || !auth.can('system.menus', 'update')"
+                    @click="restoreMenu(m)"
+                  >
+                    Pulihkan
+                  </button>
+                  <template v-else>
+                    <button
+                      type="button"
+                      class="pt-btn-outline"
+                      style="padding: 4px 10px; font-size: 12px;"
+                      :disabled="savingMenuId === m.id || !auth.can('system.menus', 'update')"
+                      @click="saveMenuRow(m)"
+                    >
+                      {{ savingMenuId === m.id ? '...' : 'Simpan' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="pt-btn-danger-outline"
+                      style="padding: 4px 9px; font-size: 12px;"
+                      :disabled="savingMenuId === m.id || !auth.can('system.menus', 'delete')"
+                      @click="softDeleteMenu(m)"
+                    >
+                      Arsip
+                    </button>
+                  </template>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <PtPagination
+        v-model:page="menusDt.page.value"
+        :total-pages="menusDt.totalPages.value"
+        :total-items="menusDt.totalItems.value"
+        :start-item="menusDt.startItem.value"
+        :end-item="menusDt.endItem.value"
+      />
     </div>
 
     <!-- MODAL 1: TAMBAH / UBAH ROLE -->
@@ -616,8 +740,94 @@
             <button type="button" class="pt-btn-outline" @click="userModal.open = false">
               Batal
             </button>
-            <button type="submit" class="pt-btn-primary" :disabled="userModal.submitting">
-              {{ userModal.submitting ? 'Menyimpan...' : 'Buat & Masukkan ke Role' }}
+              <button type="submit" class="pt-btn-primary" :disabled="userModal.submitting">
+                {{ userModal.submitting ? 'Menyimpan...' : 'Buat & Masukkan ke Role' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+    <!-- MODAL 3: DETAIL ROLE & ANGGOTA -->
+    <div v-if="detailRole" class="pt-modal-backdrop" @click.self="detailRole = null">
+      <div class="pt-modal-dialog" style="max-width: 520px;">
+        <div class="pt-panel-header d-flex justify-content-between align-items-center">
+          <span class="fw-semibold text-dark">Detail Group Role: {{ formatRoleDisplayName(detailRole) }}</span>
+          <button type="button" class="btn-close btn-sm" @click="detailRole = null" />
+        </div>
+        <div class="p-3 small">
+          <div class="mb-2 d-flex justify-content-between"><span class="text-muted">Role ID:</span><strong>#{{ detailRole.id }}</strong></div>
+          <div class="mb-2 d-flex justify-content-between"><span class="text-muted">Tipe:</span><strong>{{ detailRole.is_deleted ? 'Arsip (Soft Delete)' : isSystemRole(detailRole) ? 'Sistem Bawaan' : 'Custom' }}</strong></div>
+          <div class="mb-2 d-flex justify-content-between"><span class="text-muted">Deskripsi:</span><span>{{ detailRole.description || '-' }}</span></div>
+          <div class="mb-3 d-flex justify-content-between"><span class="text-muted">Modul Diizinkan (Lihat):</span><strong>{{ countEnabledMenus(detailRole.id) }} / {{ menus.length }} Modul</strong></div>
+          <div v-if="detailRole.deleted_at" class="mb-3 text-danger">
+            Diarsipkan pada {{ String(detailRole.deleted_at).slice(0, 19).replace('T', ' ') }} ({{ detailRole.deleted_by_name || '-' }})
+          </div>
+          <div class="fw-semibold text-dark mb-2">Anggota di Role Ini ({{ detailRoleUsers.length }})</div>
+          <div class="border rounded-2 p-2 bg-light" style="max-height: 200px; overflow-y: auto;">
+            <div v-if="detailRoleUsers.length === 0" class="text-muted text-center py-2">Belum ada pengguna di role ini.</div>
+            <div v-for="u in detailRoleUsers" :key="u.id" class="d-flex justify-content-between py-1 border-bottom">
+              <span><strong>{{ u.name }}</strong> <span class="text-muted">({{ u.email }})</span></span>
+              <span class="badge" :class="u.is_active ? 'bg-success-subtle text-success' : 'bg-secondary-subtle text-secondary'">
+                {{ u.is_active ? 'Aktif' : 'Nonaktif' }}
+              </span>
+            </div>
+          </div>
+          <div class="d-flex justify-content-end pt-3 mt-2 border-top">
+            <button type="button" class="pt-btn-primary" @click="detailRole = null">Tutup</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL 4: TAMBAH MENU BARU -->
+    <div v-if="menuModal.open" class="pt-modal-backdrop" @click.self="menuModal.open = false">
+      <div class="pt-modal-dialog">
+        <div class="pt-panel-header d-flex justify-content-between align-items-center">
+          <span class="fw-semibold text-dark">Tambah Modul / Grup Menu Baru</span>
+          <button type="button" class="btn-close btn-sm" @click="menuModal.open = false" />
+        </div>
+        <form class="p-3" @submit.prevent="submitCreateMenu">
+          <div class="row g-2 mb-2">
+            <div class="col-sm-6">
+              <label class="form-label small fw-medium text-secondary">Kode Menu</label>
+              <input v-model.trim="menuModal.code" type="text" class="form-control form-control-sm font-monospace" placeholder="misal: master.promo" required>
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label small fw-medium text-secondary">Nama Tampilan Menu</label>
+              <input v-model.trim="menuModal.label" type="text" class="form-control form-control-sm" placeholder="misal: Master Promo" required>
+            </div>
+          </div>
+          <div class="row g-2 mb-2">
+            <div class="col-sm-6">
+              <label class="form-label small fw-medium text-secondary">Tipe Item</label>
+              <select v-model="menuModal.is_group" class="form-select form-select-sm">
+                <option :value="false">Modul Halaman</option>
+                <option :value="true">Header Grup</option>
+              </select>
+            </div>
+            <div class="col-sm-6">
+              <label class="form-label small fw-medium text-secondary">Parent Grup</label>
+              <select v-model="menuModal.parent_id" class="form-select form-select-sm" :disabled="menuModal.is_group">
+                <option :value="null">(Menu Utama / Tanpa Parent)</option>
+                <option v-for="g in groupOnlyMenus" :key="g.id" :value="g.id">{{ g.label }}</option>
+              </select>
+            </div>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-sm-8">
+              <label class="form-label small fw-medium text-secondary">Route URL</label>
+              <input v-model.trim="menuModal.route" type="text" class="form-control form-control-sm font-monospace" placeholder="/app/vouchers" :disabled="menuModal.is_group">
+            </div>
+            <div class="col-sm-4">
+              <label class="form-label small fw-medium text-secondary">Urutan</label>
+              <input v-model.number="menuModal.sort_order" type="number" class="form-control form-control-sm">
+            </div>
+          </div>
+          <div class="d-flex justify-content-end gap-2 pt-2 border-top">
+            <button type="button" class="pt-btn-outline" @click="menuModal.open = false">Batal</button>
+            <button type="submit" class="pt-btn-primary" :disabled="menuModal.submitting">
+              {{ menuModal.submitting ? 'Menyimpan...' : 'Simpan Menu' }}
             </button>
           </div>
         </form>
@@ -631,6 +841,10 @@ import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '@/utils/posApi'
 import { usePosAuthStore } from '@/stores/posAuth'
+import { useDataTable } from '@/composables/useDataTable'
+import PtTableControls from '@/components/PosLayout/PtTableControls.vue'
+import PtPagination from '@/components/PosLayout/PtPagination.vue'
+import PtSortTh from '@/components/PosLayout/PtSortTh.vue'
 
 const route = useRoute()
 const auth = usePosAuthStore()
@@ -638,9 +852,18 @@ const auth = usePosAuthStore()
 const activeTab = ref(route.path.includes('/menus') ? 'menus' : 'matrix')
 const roles = ref([])
 const menus = ref([])
+const menusDt = useDataTable(menus, {
+  defaultSortKey: 'sort_order',
+  defaultSortDir: 'asc',
+  searchFields: ['label', 'code', 'route']
+})
 const permissionsRaw = ref([])
 const users = ref([])
 const outlets = ref([])
+
+const roleSearch = ref('')
+const showArchived = ref(false)
+const detailRole = ref(null)
 
 const selectedRoleId = ref(2)
 const saving = ref(false)
@@ -671,7 +894,32 @@ const userModal = reactive({
   submitting: false
 })
 
+const menuModal = reactive({
+  open: false,
+  code: '',
+  label: '',
+  route: '',
+  parent_id: null,
+  is_group: false,
+  sort_order: 90,
+  submitting: false
+})
+
+const filteredRoles = computed(() => {
+  const q = roleSearch.value.toLowerCase()
+  if (!q) return roles.value
+  return roles.value.filter(r =>
+    `${r.name || ''} ${r.description || ''}`.toLowerCase().includes(q)
+  )
+})
+
+const groupOnlyMenus = computed(() => menus.value.filter(m => m.is_group && !m.is_deleted))
+
 const selectedRole = computed(() => roles.value.find(r => Number(r.id) === Number(selectedRoleId.value)))
+
+const detailRoleUsers = computed(() =>
+  detailRole.value ? users.value.filter(u => Number(u.role_id) === Number(detailRole.value.id)) : []
+)
 
 const usersInSelectedRole = computed(() =>
   users.value.filter(u => Number(u.role_id) === Number(selectedRoleId.value))
@@ -774,7 +1022,8 @@ function toggleFullRowCrud(menuId) {
 
 async function loadMatrix() {
   try {
-    const res = await api('/admin/roles-matrix')
+    const qs = showArchived.value ? '?include_deleted=1' : ''
+    const res = await api(`/admin/roles-matrix${qs}`)
     if (res.success && res.data) {
       roles.value = res.data.roles || []
       menus.value = (res.data.menus || []).map(m => ({
@@ -793,6 +1042,10 @@ async function loadMatrix() {
   } catch (err) {
     feedback.value = { type: 'danger', text: err.message || 'Gagal memuat matriks hak akses.' }
   }
+}
+
+function openRoleDetailModal(role) {
+  detailRole.value = role
 }
 
 async function saveRolePermissions() {
@@ -893,8 +1146,8 @@ async function submitRoleModal() {
 async function confirmDeleteRole(role) {
   const count = countUsersInRole(role.id)
   const msg = count > 0
-    ? `Hapus role "${role.name}"? Terdapat ${count} pengguna di role ini yang akan dipindahkan otomatis ke role Staff.`
-    : `Apakah Anda yakin ingin menghapus role "${role.name}"?`
+    ? `Arsipkan role "${role.name}" (soft delete)? Terdapat ${count} pengguna di role ini yang akan dipindahkan otomatis ke role Staff.`
+    : `Apakah Anda yakin ingin mengarsipkan role "${role.name}"?`
 
   if (!window.confirm(msg)) return
 
@@ -907,7 +1160,18 @@ async function confirmDeleteRole(role) {
       selectedRoleId.value = 2
     }
     await loadMatrix()
-    feedback.value = { type: 'success', text: res.message || `Role "${role.name}" berhasil dihapus.` }
+    feedback.value = { type: 'success', text: res.message || `Role "${role.name}" berhasil diarsipkan.` }
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  }
+}
+
+async function restoreRole(role) {
+  feedback.value = null
+  try {
+    const res = await api(`/admin/roles/${role.id}/restore`, { method: 'POST' })
+    await loadMatrix()
+    feedback.value = { type: 'success', text: res.message || `Role "${role.name}" berhasil dipulihkan.` }
   } catch (err) {
     feedback.value = { type: 'danger', text: err.message }
   }
@@ -985,6 +1249,42 @@ async function submitCreateUserInRole() {
   }
 }
 
+function openCreateMenuModal() {
+  menuModal.code = ''
+  menuModal.label = ''
+  menuModal.route = ''
+  menuModal.parent_id = groupOnlyMenus.value[0]?.id || null
+  menuModal.is_group = false
+  menuModal.sort_order = 90
+  menuModal.open = true
+}
+
+async function submitCreateMenu() {
+  menuModal.submitting = true
+  feedback.value = null
+  try {
+    const res = await api('/admin/menus', {
+      method: 'POST',
+      body: {
+        code: menuModal.code,
+        label: menuModal.label,
+        route: menuModal.is_group ? null : menuModal.route,
+        parent_id: menuModal.is_group ? null : menuModal.parent_id,
+        is_group: menuModal.is_group,
+        sort_order: menuModal.sort_order
+      }
+    })
+    menuModal.open = false
+    await loadMatrix()
+    await auth.refreshMenus()
+    feedback.value = { type: 'success', text: res.message || `Menu "${menuModal.label}" berhasil ditambahkan.` }
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    menuModal.submitting = false
+  }
+}
+
 async function saveMenuRow(m) {
   savingMenuId.value = m.id
   try {
@@ -992,6 +1292,7 @@ async function saveMenuRow(m) {
       method: 'PUT',
       body: {
         label: m.label,
+        route: m.is_group ? null : m.route,
         icon: m.icon,
         sort_order: m.sort_order,
         is_active: m.is_active_bool ? 1 : 0
@@ -999,6 +1300,35 @@ async function saveMenuRow(m) {
     })
     await auth.refreshMenus()
     feedback.value = { type: 'success', text: `Modul "${m.label}" berhasil diperbarui.` }
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    savingMenuId.value = null
+  }
+}
+
+async function softDeleteMenu(m) {
+  if (!window.confirm(`Arsipkan modul "${m.label}" (${m.code})?`)) return
+  savingMenuId.value = m.id
+  try {
+    const res = await api(`/admin/menus/${m.id}`, { method: 'DELETE' })
+    await loadMatrix()
+    await auth.refreshMenus()
+    feedback.value = { type: 'success', text: res.message || `Menu "${m.label}" berhasil diarsipkan.` }
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    savingMenuId.value = null
+  }
+}
+
+async function restoreMenu(m) {
+  savingMenuId.value = m.id
+  try {
+    const res = await api(`/admin/menus/${m.id}/restore`, { method: 'POST' })
+    await loadMatrix()
+    await auth.refreshMenus()
+    feedback.value = { type: 'success', text: res.message || `Menu "${m.label}" berhasil dipulihkan.` }
   } catch (err) {
     feedback.value = { type: 'danger', text: err.message }
   } finally {
@@ -1315,5 +1645,34 @@ onMounted(loadMatrix)
   border: 1px solid #e2e8f0;
   box-shadow: 0 20px 25px -5px rgba(15, 23, 42, 0.15);
   overflow: hidden;
+}
+
+.pt-role-type-badge.archived {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.pt-btn-danger-outline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #dc2626;
+  background: #ffffff;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+
+.pt-btn-danger-outline:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.pt-btn-danger-outline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

@@ -1,5 +1,6 @@
 import express from 'express';
 import { pool } from '../db_mysql.js';
+import { requireRole } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -42,9 +43,19 @@ router.get('/outbox', async (req, res) => {
   }
 });
 
-// POST /api/v1/simulator/fast-forward-time (Uji coba denda overtime instan)
-router.post('/fast-forward-time', async (req, res) => {
+// POST /api/v1/simulator/fast-forward-time (Uji coba denda overtime instan - Admin/Supervisor & Mode Simulasi aktif)
+router.post('/fast-forward-time', requireRole('Admin', 'Client'), async (req, res) => {
   try {
+    const [simFlag] = await pool.query(
+      "SELECT setting_value FROM settings WHERE setting_key = 'enable_time_simulator' LIMIT 1"
+    );
+    if (simFlag.length > 0 && String(simFlag[0].setting_value).toLowerCase() === 'false') {
+      return res.status(403).json({
+        success: false,
+        message: 'Mode simulasi percepat waktu sedang dimatikan (Mode Produksi). Aktifkan kembali di Pengaturan Operasional bila sedang pengujian.'
+      });
+    }
+
     const { ticket_id, advance_minutes, minutes: reqMinutes } = req.body;
     const rawMinutes = advance_minutes ?? reqMinutes ?? 75;
     if (!ticket_id) {

@@ -16,17 +16,35 @@
       </div>
 
       <div class="d-flex flex-wrap align-items-center gap-2">
+        <div class="form-check form-switch mb-0 me-1 d-flex align-items-center gap-2">
+          <input id="cat-archive-switch" v-model="showArchived" class="form-check-input m-0" type="checkbox" @change="loadCatalog">
+          <label class="form-check-label small fw-medium text-secondary" for="cat-archive-switch">Tampilkan Arsip</label>
+        </div>
+
         <button
           v-if="activeTab === 'products'"
           type="button"
           class="pt-btn-primary"
-          :disabled="!auth.can('catalog.products', 'create')"
+          :disabled="!canCatalog('products', 'create')"
           @click="openCreateModal"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
           </svg>
           <span>Tambah Produk</span>
+        </button>
+
+        <button
+          v-if="activeTab === 'units'"
+          type="button"
+          class="pt-btn-primary"
+          :disabled="!canCatalog('business_units', 'create')"
+          @click="openUnitModal()"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          <span>Tambah Unit Bisnis</span>
         </button>
 
         <button
@@ -57,38 +75,47 @@
     <div v-if="activeTab === 'products'" class="pt-panel">
       <div class="pt-panel-header d-flex justify-content-between align-items-center">
         <span class="fw-semibold text-dark">Katalog Produk &amp; Paket Durasi</span>
-        <span class="pt-tag">{{ products.length }} Item</span>
+        <span class="pt-tag">{{ productsDt.totalItems.value }} Item</span>
       </div>
+      <PtTableControls
+        v-model:per-page="productsDt.perPage.value"
+        v-model:search="productsDt.search.value"
+        :per-page-options="productsDt.perPageOptions"
+        search-placeholder="Cari SKU, nama produk, unit..."
+      />
       <div class="table-responsive">
         <table class="table pt-table align-middle mb-0">
           <thead>
             <tr>
-              <th>Kode SKU</th>
-              <th>Nama Produk / Paket</th>
-              <th>Unit Bisnis</th>
+              <PtSortTh label="Kode SKU" sort-key="sku" :active-key="productsDt.sortKey.value" :dir="productsDt.sortDir.value" @sort="productsDt.toggleSort" />
+              <PtSortTh label="Nama Produk / Paket" sort-key="name" :active-key="productsDt.sortKey.value" :dir="productsDt.sortDir.value" @sort="productsDt.toggleSort" />
+              <PtSortTh label="Unit Bisnis" sort-key="unit_name" :active-key="productsDt.sortKey.value" :dir="productsDt.sortDir.value" @sort="productsDt.toggleSort" />
               <th>Parameter Durasi &amp; Gate</th>
-              <th>Harga Jual</th>
-              <th>Status</th>
+              <PtSortTh label="Harga Jual" sort-key="base_price" :active-key="productsDt.sortKey.value" :dir="productsDt.sortDir.value" @sort="productsDt.toggleSort" />
+              <PtSortTh label="Status" sort-key="is_active" :active-key="productsDt.sortKey.value" :dir="productsDt.sortDir.value" @sort="productsDt.toggleSort" />
               <th class="text-end">Tindakan</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-if="products.length === 0">
+            <tr v-if="productsDt.paginatedRows.value.length === 0">
               <td colspan="7" class="text-center text-muted py-4">Belum ada produk atau paket.</td>
             </tr>
-            <tr v-for="p in products" :key="p.id">
+            <tr v-for="p in productsDt.paginatedRows.value" :key="p.id" :class="{ 'opacity-75 bg-light': p.is_deleted }">
               <td class="font-monospace fw-semibold text-dark">{{ p.sku }}</td>
               <td>
                 <div class="fw-medium text-dark">{{ p.name }}</div>
                 <div class="text-muted" style="font-size: 12px;">{{ p.description }}</div>
+                <div v-if="p.deleted_at" class="text-danger" style="font-size: 11px;">
+                  Diarsipkan: {{ fmtDateTime(p.deleted_at) }}
+                </div>
               </td>
               <td>
-                <span class="pt-dir-badge" :class="p.unit_code === 'PLAYGROUND' ? 'in' : 'out'">
+                <span class="pt-dir-badge" :class="p.product_type === 'ticket' || p.unit_code === 'PLAYGROUND' ? 'in' : 'out'">
                   {{ p.unit_name }}
                 </span>
               </td>
               <td>
-                <template v-if="p.item_type === 'ticket_package' || p.unit_code === 'PLAYGROUND'">
+                <template v-if="p.product_type === 'ticket' || p.unit_code === 'PLAYGROUND'">
                   <span class="pt-tag me-1">
                     {{ p.is_open_play ? 'Sepuasnya' : (p.duration_minutes || 60) + ' Menit' }}
                   </span>
@@ -100,110 +127,194 @@
               </td>
               <td class="fw-semibold text-dark">{{ rupiah(p.base_price) }}</td>
               <td>
-                <span class="pt-status-badge" :class="p.is_active ? 'allowed' : 'denied'">
+                <span v-if="p.is_deleted" class="pt-status-badge denied">Arsip (Terhapus)</span>
+                <span v-else class="pt-status-badge" :class="p.is_active ? 'allowed' : 'denied'">
                   {{ p.is_active ? 'Aktif' : 'Nonaktif' }}
                 </span>
               </td>
               <td class="text-end">
-                <button
-                  type="button"
-                  class="pt-btn-outline"
-                  style="padding: 5px 11px; font-size: 12px;"
-                  :disabled="!auth.can('catalog.products', 'update')"
-                  @click="openEditModal(p)"
-                >
-                  Ubah
-                </button>
+                <div class="d-inline-flex gap-1">
+                  <template v-if="p.is_deleted">
+                    <button
+                      type="button"
+                      class="pt-btn-outline"
+                      style="padding: 4px 10px; font-size: 12px;"
+                      :disabled="!canCatalog('products', 'update') || saving"
+                      @click="restoreProduct(p)"
+                    >
+                      Pulihkan
+                    </button>
+                  </template>
+                  <template v-else>
+                    <button
+                      type="button"
+                      class="pt-btn-outline"
+                      style="padding: 4px 10px; font-size: 12px;"
+                      :disabled="!canCatalog('products', 'update')"
+                      @click="openEditModal(p)"
+                    >
+                      Ubah
+                    </button>
+                    <button
+                      type="button"
+                      class="pt-btn-danger-outline"
+                      style="padding: 4px 10px; font-size: 12px;"
+                      :disabled="!canCatalog('products', 'delete') || saving"
+                      @click="softDeleteProduct(p)"
+                    >
+                      Hapus
+                    </button>
+                  </template>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <PtPagination
+        v-model:page="productsDt.page.value"
+        :total-pages="productsDt.totalPages.value"
+        :total-items="productsDt.totalItems.value"
+        :start-item="productsDt.startItem.value"
+        :end-item="productsDt.endItem.value"
+      />
     </div>
 
     <!-- TAB 2: BUSINESS UNITS -->
     <div v-else class="row g-3">
+      <div v-if="businessUnits.length === 0" class="col-12">
+        <div class="pt-panel p-4 text-center text-muted">Belum ada unit bisnis terdaftar.</div>
+      </div>
       <div v-for="bu in businessUnits" :key="bu.id" class="col-md-4">
-        <div class="pt-panel p-3 h-100 d-flex flex-column justify-content-between">
+        <div class="pt-panel p-3 h-100 d-flex flex-column justify-content-between" :class="{ 'opacity-75': bu.is_deleted }">
           <div>
             <div class="d-flex justify-content-between align-items-center mb-2">
               <span class="pt-tag font-monospace">{{ bu.code }}</span>
-              <span class="pt-status-badge allowed">Aktif</span>
+              <span v-if="bu.is_deleted" class="pt-status-badge denied">Arsip (Terhapus)</span>
+              <span v-else class="pt-status-badge" :class="bu.is_active ? 'allowed' : 'denied'">
+                {{ bu.is_active ? 'Aktif' : 'Nonaktif' }}
+              </span>
             </div>
             <h6 class="fw-semibold text-dark mb-1">{{ bu.name }}</h6>
-            <p class="text-muted mb-3" style="font-size: 12.5px;">
+            <p class="text-muted mb-2" style="font-size: 12.5px;">
               Tercatat dalam invoice POS terpadu dengan pemisahan laporan omset per unit.
             </p>
+            <div v-if="bu.deleted_at" class="text-danger mb-2" style="font-size: 11px;">
+              Diarsipkan: {{ fmtDateTime(bu.deleted_at) }}
+            </div>
           </div>
-          <div class="pt-2 border-top d-flex justify-content-between align-items-center" style="font-size: 12.5px;">
-            <span class="text-muted">Total Produk Terdaftar</span>
-            <strong class="text-dark">{{ products.filter(p => p.business_unit_id === bu.id).length }} Item</strong>
+          <div>
+            <div class="py-2 border-top d-flex justify-content-between align-items-center" style="font-size: 12.5px;">
+              <span class="text-muted">Total Produk Terdaftar</span>
+              <strong class="text-dark">{{ products.filter(p => p.business_unit_id === bu.id).length }} Item</strong>
+            </div>
+            <div class="pt-2 border-top d-flex justify-content-end gap-1">
+              <template v-if="bu.is_deleted">
+                <button
+                  type="button"
+                  class="pt-btn-outline"
+                  style="padding: 4px 10px; font-size: 12px;"
+                  :disabled="!canCatalog('business_units', 'update') || saving"
+                  @click="restoreUnit(bu)"
+                >
+                  Pulihkan Unit
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="pt-btn-outline"
+                  style="padding: 4px 10px; font-size: 12px;"
+                  :disabled="!canCatalog('business_units', 'update')"
+                  @click="openUnitModal(bu)"
+                >
+                  Ubah
+                </button>
+                <button
+                  type="button"
+                  class="pt-btn-danger-outline"
+                  style="padding: 4px 10px; font-size: 12px;"
+                  :disabled="!canCatalog('business_units', 'delete') || saving"
+                  @click="softDeleteUnit(bu)"
+                >
+                  Hapus
+                </button>
+              </template>
+            </div>
           </div>
         </div>
       </div>
     </div>
 
     <!-- Modal Produk -->
-    <div v-if="showModal" class="pt-modal-backdrop">
-      <div class="pt-panel" style="max-width: 540px; width: 100%;">
+    <div v-if="showModal" class="pt-modal-backdrop" @click.self="showModal = false">
+      <div class="pt-panel" style="max-width: 560px; width: 100%;">
         <div class="pt-panel-header d-flex justify-content-between align-items-center">
           <span class="fw-semibold text-dark">{{ editingItem ? 'Ubah Produk / Paket' : 'Tambah Produk / Paket Baru' }}</span>
           <button type="button" class="btn-close btn-sm" @click="showModal = false" />
         </div>
         <div class="p-3">
           <div class="row g-2 mb-3">
-            <div class="col-sm-8">
+            <div class="col-sm-7">
               <label class="form-label small fw-semibold">Nama Produk / Paket</label>
               <input v-model.trim="form.name" type="text" class="form-control" placeholder="Nama paket atau produk">
             </div>
-            <div class="col-sm-4">
-              <label class="form-label small fw-semibold">Kategori Unit</label>
-              <select v-model="form.category" class="form-select">
-                <option value="PLAYGROUND">Playground</option>
-                <option value="CAFE">Cafe F&amp;B</option>
+            <div class="col-sm-5">
+              <label class="form-label small fw-semibold">Unit Bisnis</label>
+              <select v-model.number="form.business_unit_id" class="form-select">
+                <option v-for="bu in activeUnitsList" :key="bu.id" :value="bu.id">
+                  {{ bu.name }} ({{ bu.code }})
+                </option>
               </select>
             </div>
           </div>
-          <div class="mb-3">
-            <label class="form-label small fw-semibold">Deskripsi</label>
-            <input v-model.trim="form.description" type="text" class="form-control" placeholder="Keterangan singkat">
-          </div>
           <div class="row g-2 mb-3">
+            <div class="col-sm-6">
+              <label class="form-label small fw-semibold">Perilaku Sistem POS &amp; Gate</label>
+              <select v-model="form.product_type" class="form-select">
+                <option value="ticket">Tiket / Wahana (QR Gate &amp; Timer)</option>
+                <option value="fnb">F&amp;B / Merchandise (Langsung Lunas)</option>
+              </select>
+            </div>
             <div class="col-sm-6">
               <label class="form-label small fw-semibold">Harga Jual (Rp)</label>
               <input v-model.number="form.base_price" type="number" min="0" step="1000" class="form-control fw-semibold">
             </div>
-            <div v-if="form.category === 'PLAYGROUND'" class="col-sm-6">
-              <label class="form-label small fw-semibold">Durasi Bermain (Menit)</label>
-              <input
-                v-model.number="form.duration_minutes"
-                type="number"
-                min="15"
-                step="15"
-                class="form-control"
-                :disabled="form.is_open_play"
-              >
-            </div>
           </div>
-          <div v-if="form.category === 'PLAYGROUND'" class="p-3 rounded-2 bg-light border mb-3">
-            <div class="form-check form-switch mb-2">
-              <input id="open-play" v-model="form.is_open_play" type="checkbox" class="form-check-input">
-              <label for="open-play" class="form-check-label fw-semibold small">Paket Bermain Sepuasnya (All-Day)</label>
+          <div v-if="form.product_type === 'ticket'" class="p-3 rounded-2 bg-light border mb-3">
+            <div class="row g-2 align-items-end mb-2">
+              <div class="col-sm-6">
+                <div class="form-check form-switch mb-1">
+                  <input id="open-play" v-model="form.is_open_play" type="checkbox" class="form-check-input">
+                  <label for="open-play" class="form-check-label fw-semibold small">Paket Sepuasnya (All-Day)</label>
+                </div>
+              </div>
+              <div class="col-sm-6">
+                <label class="form-label small text-muted mb-1">Durasi Bermain (Menit)</label>
+                <input
+                  v-model.number="form.duration_minutes"
+                  type="number"
+                  min="15"
+                  step="15"
+                  class="form-control form-control-sm"
+                  :disabled="form.is_open_play"
+                >
+              </div>
             </div>
             <div class="row g-2">
-              <div class="col-sm-4">
-                <label class="form-label small text-muted mb-1">Toleransi (Mnt)</label>
+              <div class="col-sm-6">
+                <label class="form-label small text-muted mb-1">Toleransi (Menit)</label>
                 <input v-model.number="form.grace_period_minutes" type="number" class="form-control form-control-sm">
               </div>
-              <div class="col-sm-4">
-                <label class="form-label small text-muted mb-1">Maks Re-entry</label>
+              <div class="col-sm-6">
+                <label class="form-label small text-muted mb-1">Maks Re-entry Toilet</label>
                 <input v-model.number="form.max_reentry" type="number" class="form-control form-control-sm">
               </div>
-              <div class="col-sm-4">
-                <label class="form-label small text-muted mb-1">Biaya Overtime</label>
-                <input v-model.number="form.overtime_block_price" type="number" class="form-control form-control-sm">
-              </div>
             </div>
+          </div>
+          <div v-if="editingItem" class="form-check form-switch mb-3">
+            <input id="prod-active" v-model="form.is_active" type="checkbox" class="form-check-input">
+            <label for="prod-active" class="form-check-label small fw-medium">Status Produk Aktif</label>
           </div>
           <div class="d-flex justify-content-end gap-2">
             <button type="button" class="pt-btn-outline" @click="showModal = false">Batal</button>
@@ -219,15 +330,54 @@
         </div>
       </div>
     </div>
+
+    <!-- Modal Unit Bisnis -->
+    <div v-if="showUnitModal" class="pt-modal-backdrop" @click.self="showUnitModal = false">
+      <div class="pt-panel" style="max-width: 460px; width: 100%;">
+        <div class="pt-panel-header d-flex justify-content-between align-items-center">
+          <span class="fw-semibold text-dark">{{ unitForm.id ? 'Ubah Unit Bisnis' : 'Tambah Unit Bisnis Baru' }}</span>
+          <button type="button" class="btn-close btn-sm" @click="showUnitModal = false" />
+        </div>
+        <div class="p-3">
+          <div class="mb-2">
+            <label class="form-label small fw-semibold">Kode Unit (Huruf Kapital)</label>
+            <input v-model.trim="unitForm.code" type="text" class="form-control font-monospace" placeholder="GOKART / TRAMPOLINE">
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Nama Unit Bisnis</label>
+            <input v-model.trim="unitForm.name" type="text" class="form-control" placeholder="Arena Gokart & Bumper">
+          </div>
+          <div class="form-check form-switch mb-3">
+            <input id="bu-active-switch" v-model="unitForm.is_active" type="checkbox" class="form-check-input">
+            <label for="bu-active-switch" class="form-check-label small fw-medium">Unit Bisnis Aktif di POS</label>
+          </div>
+          <div class="d-flex justify-content-end gap-2 pt-2 border-top">
+            <button type="button" class="pt-btn-outline" @click="showUnitModal = false">Batal</button>
+            <button
+              type="button"
+              class="pt-btn-primary"
+              :disabled="!unitForm.code || !unitForm.name || saving"
+              @click="submitUnit"
+            >
+              {{ saving ? 'Menyimpan...' : 'Simpan Unit Bisnis' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '@/utils/posApi'
-import { rupiah } from '@/utils/format'
+import { rupiah, fmtDateTime } from '@/utils/format'
 import { usePosAuthStore } from '@/stores/posAuth'
+import { useDataTable } from '@/composables/useDataTable'
+import PtTableControls from '@/components/PosLayout/PtTableControls.vue'
+import PtPagination from '@/components/PosLayout/PtPagination.vue'
+import PtSortTh from '@/components/PosLayout/PtSortTh.vue'
 
 const route = useRoute()
 const auth = usePosAuthStore()
@@ -235,21 +385,42 @@ const auth = usePosAuthStore()
 const activeTab = ref(route.path.includes('business-units') ? 'units' : 'products')
 const products = ref([])
 const businessUnits = ref([])
+const productsDt = useDataTable(products, {
+  defaultSortKey: 'name',
+  defaultSortDir: 'asc',
+  searchFields: ['sku', 'name', 'unit_name', 'description']
+})
+const showArchived = ref(false)
 const showModal = ref(false)
+const showUnitModal = ref(false)
 const editingItem = ref(null)
 const saving = ref(false)
 const feedback = ref(null)
 
+const activeUnitsList = computed(() => (businessUnits.value || []).filter(u => !u.is_deleted))
+
+function canCatalog(code, action) {
+  if (auth.can(code, action)) return true
+  if (code === 'business_units' && auth.can('products', action)) return true
+  return false
+}
+
 const form = reactive({
   name: '',
-  category: 'PLAYGROUND',
-  description: '',
+  business_unit_id: 1,
+  product_type: 'ticket',
   base_price: 50000,
   duration_minutes: 60,
   is_open_play: false,
   grace_period_minutes: 10,
   max_reentry: 2,
-  overtime_block_price: 15000,
+  is_active: true
+})
+
+const unitForm = reactive({
+  id: null,
+  code: '',
+  name: '',
   is_active: true
 })
 
@@ -259,7 +430,8 @@ watch(() => route.path, (p) => {
 
 async function loadCatalog() {
   try {
-    const res = await api('/admin/catalog')
+    const q = showArchived.value ? '?include_deleted=1' : ''
+    const res = await api(`/admin/catalog${q}`)
     if (res.success && res.data) {
       products.value = res.data.products || []
       businessUnits.value = res.data.business_units || []
@@ -271,15 +443,15 @@ async function loadCatalog() {
 
 function openCreateModal() {
   editingItem.value = null
+  const firstUnit = activeUnitsList.value[0]
   form.name = ''
-  form.category = 'PLAYGROUND'
-  form.description = ''
+  form.business_unit_id = firstUnit ? Number(firstUnit.id) : 1
+  form.product_type = firstUnit?.code === 'CAFE' ? 'fnb' : 'ticket'
   form.base_price = 50000
   form.duration_minutes = 60
   form.is_open_play = false
   form.grace_period_minutes = 10
   form.max_reentry = 2
-  form.overtime_block_price = 15000
   form.is_active = true
   showModal.value = true
 }
@@ -287,14 +459,13 @@ function openCreateModal() {
 function openEditModal(p) {
   editingItem.value = p
   form.name = p.name
-  form.category = p.unit_code === 'PLAYGROUND' ? 'PLAYGROUND' : 'CAFE'
-  form.description = p.description || ''
+  form.business_unit_id = Number(p.business_unit_id) || 1
+  form.product_type = p.product_type || (p.unit_code === 'CAFE' ? 'fnb' : 'ticket')
   form.base_price = Number(p.base_price)
   form.duration_minutes = Number(p.duration_minutes) || 60
   form.is_open_play = Boolean(p.is_open_play)
   form.grace_period_minutes = Number(p.grace_period_minutes) || 10
   form.max_reentry = Number(p.max_reentry) || 2
-  form.overtime_block_price = Number(p.overtime_block_price) || 15000
   form.is_active = Boolean(p.is_active)
   showModal.value = true
 }
@@ -302,20 +473,107 @@ function openEditModal(p) {
 async function submitProduct() {
   saving.value = true
   try {
+    const selectedUnit = businessUnits.value.find(u => Number(u.id) === Number(form.business_unit_id))
+    const payload = {
+      ...form,
+      category: selectedUnit?.code || (form.product_type === 'fnb' ? 'CAFE' : 'PLAYGROUND')
+    }
     if (editingItem.value) {
-      await api(`/admin/products/${editingItem.value.id}`, {
-        method: 'PUT',
-        body: { ...form }
-      })
+      await api(`/admin/products/${editingItem.value.id}`, { method: 'PUT', body: payload })
       feedback.value = { type: 'success', text: `Produk "${form.name}" berhasil diperbarui.` }
     } else {
-      await api('/admin/products', {
-        method: 'POST',
-        body: { ...form }
-      })
+      await api('/admin/products', { method: 'POST', body: payload })
       feedback.value = { type: 'success', text: `Produk "${form.name}" berhasil ditambahkan.` }
     }
     showModal.value = false
+    await loadCatalog()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function softDeleteProduct(p) {
+  if (!window.confirm(`Arsipkan produk "${p.name}"? Data historis transaksi tetap aman tersimpan.`)) return
+  saving.value = true
+  try {
+    const res = await api(`/admin/products/${p.id}`, { method: 'DELETE' })
+    feedback.value = { type: 'success', text: res.message || `Produk "${p.name}" berhasil diarsipkan.` }
+    await loadCatalog()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function restoreProduct(p) {
+  saving.value = true
+  try {
+    const res = await api(`/admin/products/${p.id}/restore`, { method: 'POST' })
+    feedback.value = { type: 'success', text: res.message || `Produk "${p.name}" berhasil dipulihkan.` }
+    await loadCatalog()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+function openUnitModal(bu = null) {
+  if (bu) {
+    unitForm.id = bu.id
+    unitForm.code = bu.code || ''
+    unitForm.name = bu.name || ''
+    unitForm.is_active = bu.is_active !== 0 && bu.is_active !== false
+  } else {
+    unitForm.id = null
+    unitForm.code = ''
+    unitForm.name = ''
+    unitForm.is_active = true
+  }
+  showUnitModal.value = true
+}
+
+async function submitUnit() {
+  saving.value = true
+  try {
+    const payload = { ...unitForm }
+    const isEdit = Boolean(unitForm.id)
+    const res = await api(isEdit ? `/admin/business-units/${unitForm.id}` : '/admin/business-units', {
+      method: isEdit ? 'PUT' : 'POST',
+      body: payload
+    })
+    showUnitModal.value = false
+    feedback.value = { type: 'success', text: res.message || 'Unit bisnis berhasil disimpan.' }
+    await loadCatalog()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function softDeleteUnit(bu) {
+  if (!window.confirm(`Arsipkan unit bisnis "${bu.name}"? Riwayat penjualan unit tetap aman.`)) return
+  saving.value = true
+  try {
+    const res = await api(`/admin/business-units/${bu.id}`, { method: 'DELETE' })
+    feedback.value = { type: 'success', text: res.message || `Unit bisnis "${bu.name}" diarsipkan.` }
+    await loadCatalog()
+  } catch (err) {
+    feedback.value = { type: 'danger', text: err.message }
+  } finally {
+    saving.value = false
+  }
+}
+
+async function restoreUnit(bu) {
+  saving.value = true
+  try {
+    const res = await api(`/admin/business-units/${bu.id}/restore`, { method: 'POST' })
+    feedback.value = { type: 'success', text: res.message || `Unit bisnis "${bu.name}" dipulihkan.` }
     await loadCatalog()
   } catch (err) {
     feedback.value = { type: 'danger', text: err.message }
@@ -379,6 +637,30 @@ onMounted(loadCatalog)
 
 .pt-btn-primary:disabled {
   opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pt-btn-danger-outline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 13px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #b91c1c;
+  background: #ffffff;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+
+.pt-btn-danger-outline:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #ef4444;
+}
+
+.pt-btn-danger-outline:disabled {
+  opacity: 0.5;
   cursor: not-allowed;
 }
 

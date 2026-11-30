@@ -28,6 +28,67 @@ function resolveVisitorName(row, fallback = 'Pengunjung') {
   return row?.visitor_name || fallback;
 }
 
+async function resolveGateContext(conn, reqGateId, requestedGateCodeOrId, direction) {
+  let row = null;
+  if (reqGateId) {
+    const [rows] = await conn.query('SELECT id, outlet_id, code, direction FROM gates WHERE id = ? LIMIT 1', [reqGateId]);
+    row = rows[0] || null;
+  } else if (requestedGateCodeOrId) {
+    const raw = String(requestedGateCodeOrId).trim();
+    const numId = /^\d+$/.test(raw) ? Number(raw) : -1;
+    const [rows] = await conn.query(
+      'SELECT id, outlet_id, code, direction FROM gates WHERE id = ? OR code = ? LIMIT 1',
+      [numId, raw]
+    );
+    row = rows[0] || null;
+  }
+
+  if (!row) {
+    const dir = String(direction || 'IN').toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    const [rows] = await conn.query(
+      'SELECT id, outlet_id, code, direction FROM gates WHERE UPPER(direction) = ? AND is_active = 1 ORDER BY id ASC LIMIT 1',
+      [dir]
+    );
+    row = rows[0] || null;
+  }
+
+  if (row?.id) {
+    await conn.query('UPDATE gates SET last_seen_at = NOW(), updated_at = NOW() WHERE id = ?', [row.id]).catch(() => {});
+  }
+
+  return {
+    gateId: row?.id || (String(direction || 'IN').toUpperCase() === 'OUT' ? 2 : 1),
+    outletId: row?.outlet_id || 1,
+    gateCode: row?.code || String(requestedGateCodeOrId || 'GATE-IN-01')
+  };
+}
+
+async function writeAccessLog(conn, { gateId, outletId, ticketId = null, memberId = null, code, direction, result, denyReason = null, passed = 0 }) {
+  await conn.query(
+    `INSERT INTO access_logs (gate_id, outlet_id, ticket_id, member_id, scanned_code, direction, result, deny_reason, passed, scanned_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+    [gateId, outletId, ticketId, memberId, code, String(direction || 'in').toLowerCase(), result, denyReason, passed ? 1 : 0]
+  );
+}
+
+// POST /api/v1/gate/heartbeat (Ping koneksi hardware gate via x-gate-key atau simulator)
+router.post('/heartbeat', requireGateOrUser, async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    const ctx = await resolveGateContext(conn, req.gate?.id, req.body?.gate_id || req.body?.gate_code, req.body?.direction || 'IN');
+    res.json({
+      success: true,
+      gate_id: ctx.gateId,
+      gate_code: ctx.gateCode,
+      server_time: new Date().toISOString()
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  } finally {
+    conn.release();
+  }
+});
+
 // POST /api/v1/gate/verify-access (JWT user ATAU header x-gate-key dari hardware)
 router.post('/verify-access', requireGateOrUser, async (req, res) => {
   const conn = await pool.getConnection();
@@ -49,6 +110,7 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
       });
     }
 
+    const gateCtx = await resolveGateContext(conn, req.gate?.id, gate_id, direction);
     const cleanCred = credential_value.trim();
 
     // Cari tiket berdasarkan ticket_code atau card_uid (RFID Mifare / Swipe)
@@ -72,10 +134,15 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
     }
 
     if (!ticket) {
-      await conn.query(`
-        INSERT INTO access_logs (gate_id, outlet_id, scanned_code, direction, result, deny_reason, passed, scanned_at)
-        VALUES (1, 1, ?, ?, 'deny', 'TICKET_NOT_FOUND', 0, NOW())
-      `, [cleanCred, direction.toLowerCase()]);
+      await writeAccessLog(conn, {
+        gateId: gateCtx.gateId,
+        outletId: gateCtx.outletId,
+        code: cleanCred,
+        direction,
+        result: 'deny',
+        denyReason: 'TICKET_NOT_FOUND',
+        passed: 0
+      });
 
       return res.json({
         status: 'REJECTED',
@@ -86,10 +153,16 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
     }
 
     if (ticket.status === 'completed' || ticket.status === 'expired' || ticket.status === 'void') {
-      await conn.query(`
-        INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, deny_reason, passed, scanned_at)
-        VALUES (1, 1, ?, ?, ?, 'deny', 'TICKET_INACTIVE', 0, NOW())
-      `, [ticket.id, cleanCred, direction.toLowerCase()]);
+      await writeAccessLog(conn, {
+        gateId: gateCtx.gateId,
+        outletId: gateCtx.outletId,
+        ticketId: ticket.id,
+        code: cleanCred,
+        direction,
+        result: 'deny',
+        denyReason: 'TICKET_INACTIVE',
+        passed: 0
+      });
 
       return res.json({
         status: 'REJECTED',
@@ -116,10 +189,16 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
           WHERE id = ?
         `, [ticket.id]);
 
-        await conn.query(`
-          INSERT INTO access_logs (gate_id, outlet_id, ticket_id, member_id, scanned_code, direction, result, passed, scanned_at)
-          VALUES (1, 1, ?, ?, ?, 'in', 'allow', 1, NOW())
-        `, [ticket.id, ticket.member_id, cleanCred]);
+        await writeAccessLog(conn, {
+          gateId: gateCtx.gateId,
+          outletId: gateCtx.outletId,
+          ticketId: ticket.id,
+          memberId: ticket.member_id,
+          code: cleanCred,
+          direction: 'in',
+          result: 'allow',
+          passed: 1
+        });
 
         return res.json({
           status: 'SUCCESS',
@@ -139,10 +218,16 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
 
       // Re-entry
       if (ticket.ends_at && now.getTime() > new Date(ticket.ends_at).getTime()) {
-        await conn.query(`
-          INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, deny_reason, passed, scanned_at)
-          VALUES (1, 1, ?, ?, 'in', 'deny', 'TIME_EXPIRED', 0, NOW())
-        `, [ticket.id, cleanCred]);
+        await writeAccessLog(conn, {
+          gateId: gateCtx.gateId,
+          outletId: gateCtx.outletId,
+          ticketId: ticket.id,
+          code: cleanCred,
+          direction: 'in',
+          result: 'deny',
+          denyReason: 'TIME_EXPIRED',
+          passed: 0
+        });
 
         return res.json({
           status: 'REJECTED',
@@ -154,10 +239,16 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
 
       // Quota check
       if (ticket.reentries_used >= ticket.max_reentry) {
-        await conn.query(`
-          INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, deny_reason, passed, scanned_at)
-          VALUES (1, 1, ?, ?, 'in', 'deny', 'MAX_REENTRY_EXCEEDED', 0, NOW())
-        `, [ticket.id, cleanCred]);
+        await writeAccessLog(conn, {
+          gateId: gateCtx.gateId,
+          outletId: gateCtx.outletId,
+          ticketId: ticket.id,
+          code: cleanCred,
+          direction: 'in',
+          result: 'deny',
+          denyReason: 'MAX_REENTRY_EXCEEDED',
+          passed: 0
+        });
 
         return res.json({
           status: 'REJECTED',
@@ -171,10 +262,15 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
       const nextCount = ticket.reentries_used + 1;
       await conn.query('UPDATE tickets SET reentries_used = ?, updated_at = NOW() WHERE id = ?', [nextCount, ticket.id]);
 
-      await conn.query(`
-        INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, passed, scanned_at)
-        VALUES (1, 1, ?, ?, 'in', 'allow', 1, NOW())
-      `, [ticket.id, cleanCred]);
+      await writeAccessLog(conn, {
+        gateId: gateCtx.gateId,
+        outletId: gateCtx.outletId,
+        ticketId: ticket.id,
+        code: cleanCred,
+        direction: 'in',
+        result: 'allow',
+        passed: 1
+      });
 
       return res.json({
         status: 'SUCCESS',
@@ -219,10 +315,16 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
             WHERE id = ?
           `, [overtimeMinutes, overtimeFee, ticket.id]);
 
-          await conn.query(`
-            INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, deny_reason, passed, scanned_at)
-            VALUES (2, 1, ?, ?, 'out', 'deny', 'OVERTIME', 0, NOW())
-          `, [ticket.id, cleanCred]);
+          await writeAccessLog(conn, {
+            gateId: gateCtx.gateId,
+            outletId: gateCtx.outletId,
+            ticketId: ticket.id,
+            code: cleanCred,
+            direction: 'out',
+            result: 'deny',
+            denyReason: 'OVERTIME',
+            passed: 0
+          });
 
           return res.json({
             status: 'REJECTED',
@@ -245,10 +347,16 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
 
       if (isToiletExit) {
         if (ticket.reentries_used >= ticket.max_reentry) {
-          await conn.query(`
-            INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, deny_reason, passed, scanned_at)
-            VALUES (2, 1, ?, ?, 'out', 'deny', 'MAX_REENTRY_EXCEEDED', 0, NOW())
-          `, [ticket.id, cleanCred]);
+          await writeAccessLog(conn, {
+            gateId: gateCtx.gateId,
+            outletId: gateCtx.outletId,
+            ticketId: ticket.id,
+            code: cleanCred,
+            direction: 'out',
+            result: 'deny',
+            denyReason: 'MAX_REENTRY_EXCEEDED',
+            passed: 0
+          });
 
           return res.json({
             status: 'REJECTED',
@@ -264,10 +372,15 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
           WHERE id = ?
         `, [ticket.id]);
 
-        await conn.query(`
-          INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, passed, scanned_at)
-          VALUES (2, 1, ?, ?, 'out', 'allow', 1, NOW())
-        `, [ticket.id, cleanCred]);
+        await writeAccessLog(conn, {
+          gateId: gateCtx.gateId,
+          outletId: gateCtx.outletId,
+          ticketId: ticket.id,
+          code: cleanCred,
+          direction: 'out',
+          result: 'allow',
+          passed: 1
+        });
 
         return res.json({
           status: 'SUCCESS',
@@ -293,10 +406,15 @@ router.post('/verify-access', requireGateOrUser, async (req, res) => {
         WHERE id = ?
       `, [ticket.id]);
 
-      await conn.query(`
-        INSERT INTO access_logs (gate_id, outlet_id, ticket_id, scanned_code, direction, result, passed, scanned_at)
-        VALUES (2, 1, ?, ?, 'out', 'allow', 1, NOW())
-      `, [ticket.id, cleanCred]);
+      await writeAccessLog(conn, {
+        gateId: gateCtx.gateId,
+        outletId: gateCtx.outletId,
+        ticketId: ticket.id,
+        code: cleanCred,
+        direction: 'out',
+        result: 'allow',
+        passed: 1
+      });
 
       return res.json({
         status: 'SUCCESS',

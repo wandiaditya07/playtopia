@@ -188,6 +188,7 @@ function initSqliteFallback() {
       shift_id INTEGER,
       cashier_id INTEGER,
       member_id INTEGER,
+      voucher_id INTEGER,
       source TEXT DEFAULT 'pos',
       status TEXT DEFAULT 'paid',
       customer_name TEXT,
@@ -459,7 +460,23 @@ function initSqliteFallback() {
     `);
   }
 
+  // Migrate missing SQLite mirror columns on existing local db files
+  const orderCols = sqliteDb.prepare('PRAGMA table_info(orders)').all();
+  if (!orderCols.some(c => c.name === 'voucher_id')) {
+    sqliteDb.exec('ALTER TABLE orders ADD COLUMN voucher_id INTEGER');
+  }
+
   return sqliteDb;
+}
+
+function toSqliteBindable(val) {
+  if (val === undefined || val === null) return null;
+  if (val instanceof Date) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${val.getFullYear()}-${pad(val.getMonth() + 1)}-${pad(val.getDate())} ${pad(val.getHours())}:${pad(val.getMinutes())}:${pad(val.getSeconds())}`;
+  }
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  return val;
 }
 
 // SQL dialect translator
@@ -475,15 +492,15 @@ function translateSqlForSqlite(sql, params = []) {
       const val = params[i];
       if (Array.isArray(val)) {
         rebuilt += val.map(() => '?').join(', ') + parts[i + 1];
-        outParams.push(...val);
+        outParams.push(...val.map(toSqliteBindable));
       } else {
         rebuilt += '?' + parts[i + 1];
-        outParams.push(val === undefined ? null : val);
+        outParams.push(toSqliteBindable(val));
       }
     }
     q = rebuilt;
   } else {
-    outParams.push(...params);
+    outParams.push(...params.map(toSqliteBindable));
   }
 
   q = q
@@ -491,8 +508,9 @@ function translateSqlForSqlite(sql, params = []) {
     .replace(/GROUP_CONCAT\(([^)]+?)\s+SEPARATOR\s+('[^']*')\)/gi, 'GROUP_CONCAT($1, $2)')
     .replace(/DATE_ADD\(NOW\(\),\s*INTERVAL\s*\(play_minutes\s*\+\s*tolerance_minutes\)\s*MINUTE\)/gi,
       "datetime(NOW(), '+' || (COALESCE(play_minutes, 60) + COALESCE(tolerance_minutes, 10)) || ' minutes')")
-    .replace(/DATE_ADD\(NOW\(\),\s*INTERVAL\s*(\d+)\s*DAY\)/gi, "datetime(NOW(), '+$1 days')")
-    .replace(/DATE_ADD\(NOW\(\),\s*INTERVAL\s*(\d+)\s*MINUTE\)/gi, "datetime(NOW(), '+$1 minutes')")
+    .replace(/DATE_ADD\(([^,()]+(?:\([^)]*\))?),\s*INTERVAL\s*(\d+)\s*MONTH\)/gi, "datetime($1, '+$2 months')")
+    .replace(/DATE_ADD\(([^,()]+(?:\([^)]*\))?),\s*INTERVAL\s*(\d+)\s*DAY\)/gi, "datetime($1, '+$2 days')")
+    .replace(/DATE_ADD\(([^,()]+(?:\([^)]*\))?),\s*INTERVAL\s*(\d+)\s*MINUTE\)/gi, "datetime($1, '+$2 minutes')")
     .replace(/DATE_SUB\(NOW\(\),\s*INTERVAL\s*\?\s*MINUTE\)/gi, "datetime(NOW(), '-' || ? || ' minutes')")
     .replace(/DATE_ADD\(ends_at,\s*INTERVAL\s*COALESCE\(tolerance_minutes,\s*10\)\s*MINUTE\)/gi,
       "datetime(ends_at, '+' || COALESCE(tolerance_minutes, 10) || ' minutes')")
@@ -516,16 +534,38 @@ function executeSqlite(sql, params = []) {
   }
 }
 
+let reconnectTimer = null;
+function scheduleMysqlReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setInterval(async () => {
+    if (!useSqliteFallback) {
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+      return;
+    }
+    try {
+      await mysqlPool.query('SELECT 1');
+      useSqliteFallback = false;
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+      console.log(`✅ Koneksi MySQL (${process.env.DB_HOST || '100.113.174.74'}) pulih kembali.`);
+    } catch {
+      // Remain on local SQLite mirror until MySQL becomes reachable
+    }
+  }, 30000);
+}
+
 export const pool = {
   async query(sql, params = []) {
     if (!useSqliteFallback) {
       try {
         return await mysqlPool.query(sql, params);
       } catch (err) {
-        if (['ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(err.code) || /ETIMEDOUT|ECONNREFUSED/i.test(err.message)) {
+        if (['ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST', 'EHOSTUNREACH'].includes(err.code) || /ETIMEDOUT|ECONNREFUSED/i.test(err.message)) {
           console.warn(`⚠️ MySQL (${process.env.DB_HOST || '100.113.174.74'}) unreachable (${err.code || err.message}). Switching to local SQLite mirror playtopia_id.sqlite.`);
           useSqliteFallback = true;
           await seedSqliteData();
+          scheduleMysqlReconnect();
         } else {
           throw err;
         }
@@ -539,10 +579,11 @@ export const pool = {
       try {
         return await mysqlPool.getConnection();
       } catch (err) {
-        if (['ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(err.code) || /ETIMEDOUT|ECONNREFUSED/i.test(err.message)) {
+        if (['ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST', 'EHOSTUNREACH'].includes(err.code) || /ETIMEDOUT|ECONNREFUSED/i.test(err.message)) {
           console.warn(`⚠️ MySQL (${process.env.DB_HOST || '100.113.174.74'}) unreachable. Using local SQLite connection.`);
           useSqliteFallback = true;
           await seedSqliteData();
+          scheduleMysqlReconnect();
         } else {
           throw err;
         }

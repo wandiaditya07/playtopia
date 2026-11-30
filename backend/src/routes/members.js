@@ -1,5 +1,6 @@
 import express from 'express';
 import { pool } from '../db_mysql.js';
+import { getPhotoByPhone } from '../utils/photo.js';
 
 const router = express.Router();
 
@@ -173,7 +174,8 @@ router.get('/lookup/:identifier', async (req, res) => {
         }
       }
     }
-    res.json({ success: true, data: { ...member, children, waiver_code: waiverCode } });
+    const resolvedPhoto = member.phone ? await getPhotoByPhone(pool, member.phone) : '';
+    res.json({ success: true, data: { ...member, photo_url: resolvedPhoto, children, waiver_code: waiverCode } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

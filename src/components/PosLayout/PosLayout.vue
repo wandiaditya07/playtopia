@@ -6,8 +6,10 @@
     <!-- Sidebar -->
     <PosSidebar
       :collapsed="isCollapsed"
+      :pinned="isPinned"
       @mouseenter-sidebar="onSidebarEnter"
       @mouseleave-sidebar="onSidebarLeave"
+      @toggle-pin="togglePin"
       @close-mobile="mobileOpen = false"
     />
 
@@ -18,42 +20,48 @@
         @toggle-mobile="mobileOpen = !mobileOpen"
       />
 
-      <main class="pt-content-area">
-        <router-view v-slot="{ Component }">
-          <Transition name="pt-fade" mode="out-in">
-            <component :is="Component" />
-          </Transition>
-        </router-view>
-      </main>
+      <div class="pt-content-scroll">
+        <main class="pt-content-area">
+          <router-view v-slot="{ Component }">
+            <Transition name="pt-fade" mode="out-in">
+              <component :is="Component" />
+            </Transition>
+          </router-view>
+        </main>
 
-      <footer class="pt-footer d-print-none">
-        <span>&copy; 2026 <strong>Playtopia Indonesia</strong> — Playground &amp; Cafe Integrated POS</span>
-        <span class="text-muted">Role aktif: <strong>{{ auth.user?.role || 'Staff' }}</strong></span>
-      </footer>
+        <footer class="pt-footer d-print-none">
+          <span>&copy; 2026 <strong>Playtopia Indonesia</strong> — Playground &amp; Cafe Integrated POS</span>
+          <span class="text-muted">Role aktif: <strong>{{ auth.user?.role || 'Staff' }}</strong></span>
+        </footer>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { usePosAuthStore } from '@/stores/posAuth'
 import PosSidebar from './PosSidebar.vue'
 import PosHeader from './PosHeader.vue'
 
 const auth = usePosAuthStore()
-const isCollapsed = ref(true)
+const isPinned = ref(localStorage.getItem('pt_sidebar_pinned') === '1')
+const isHovered = ref(false)
 const mobileOpen = ref(false)
 
-function toggleSidebar() {
-  isCollapsed.value = !isCollapsed.value
+const isCollapsed = computed(() => !isPinned.value && !isHovered.value)
+
+function togglePin() {
+  isPinned.value = !isPinned.value
+  localStorage.setItem('pt_sidebar_pinned', isPinned.value ? '1' : '0')
 }
 
 function onSidebarEnter() {
-  isCollapsed.value = false
+  isHovered.value = true
 }
 
 function onSidebarLeave() {
-  isCollapsed.value = true
+  isHovered.value = false
 }
 </script>
 
@@ -74,11 +82,49 @@ function onSidebarLeave() {
   min-height: 100vh;
 }
 
-.pt-content-area {
+.pt-content-scroll {
   flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pt-content-area {
+  flex: 1 0 auto;
   padding: 20px 24px;
   min-width: 0;
   width: 100%;
+}
+
+@media (min-width: 992px) {
+  .pt-app-shell {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .pt-main-pane {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .pt-content-scroll {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+@media print {
+  .pt-app-shell,
+  .pt-main-pane,
+  .pt-content-scroll {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
 }
 
 .pt-footer {

@@ -1,19 +1,22 @@
 <template>
   <div class="closing-shift-page p-3">
     <!-- Header -->
-    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 bg-white p-3 rounded shadow-sm gap-2">
+    <div class="pt-page-bar d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
       <div>
-        <h4 class="m-0 fw-bold text-dark">
-          Closing Shift Kasir (Playground &amp; Cafe)
-        </h4>
-        <small class="text-muted">Rekonsiliasi uang kas laci (cash drawer), rekap omset per divisi, dan pembukuan shift kasir.</small>
+        <h5 class="m-0 fw-semibold text-dark">
+          Closing Shift Kasir
+        </h5>
+        <div class="text-muted mt-1" style="font-size: 12.5px;">
+          Rekonsiliasi uang kas laci (cash drawer), rekap omset per divisi, dan pembukuan shift kasir.
+        </div>
       </div>
       <div class="d-flex gap-2">
-        <router-link to="/app/pos" class="btn btn-outline-primary fw-semibold">
-          ← Kembali ke Kasir
+        <router-link to="/app/pos" class="pt-btn-outline text-decoration-none">
+          &larr; Kembali ke Kasir
         </router-link>
         <button
-          class="btn btn-secondary d-flex align-items-center gap-1"
+          type="button"
+          class="pt-btn-primary"
           :disabled="loading"
           @click="fetchCurrentShift"
         >
@@ -63,7 +66,7 @@
           @click="openShift"
         >
           <span v-if="submittingOpen" class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true" />
-          <span>{{ submittingOpen ? 'Membuka Shift...' : '✓ Buka Shift Baru' }}</span>
+          <span>{{ submittingOpen ? 'Membuka Shift...' : 'Buka Shift Baru' }}</span>
         </button>
       </div>
     </div>
@@ -81,7 +84,7 @@
             <div class="row g-3 mb-4">
               <div class="col-6">
                 <div class="p-3 rounded border" style="background-color: #f0faff; border-color: #b8ebff !important;">
-                  <small class="text-uppercase fw-bold text-muted">Omset Playground</small>
+                  <small class="text-uppercase fw-bold text-muted">Omset Playground (Bruto)</small>
                   <h4 class="fw-bold m-0 mt-1" style="color: #00729c;">
                     {{ rupiah(currentShiftData.stats.playground_sales) }}
                   </h4>
@@ -89,7 +92,7 @@
               </div>
               <div class="col-6">
                 <div class="p-3 rounded border" style="background-color: #fff2fa; border-color: #ffcceb !important;">
-                  <small class="text-uppercase fw-bold text-muted">Omset Cafe &amp; F&amp;B</small>
+                  <small class="text-uppercase fw-bold text-muted">Omset Cafe &amp; F&amp;B (Bruto)</small>
                   <h4 class="fw-bold m-0 mt-1" style="color: #99005b;">
                     {{ rupiah(currentShiftData.stats.cafe_sales) }}
                   </h4>
@@ -97,13 +100,20 @@
               </div>
             </div>
 
-            <div class="p-3 rounded mb-4 text-center text-white" style="background: linear-gradient(135deg, #00364d 0%, #00729c 100%);">
+            <div class="p-3 rounded mb-4 text-center text-white" style="background: linear-gradient(135deg, #00364d 0%, #0284c7 100%);">
               <div class="text-uppercase small text-white-50 fw-semibold">
-                TOTAL OMSET KESELURUHAN ({{ currentShiftData.stats.total_transactions }} Transaksi)
+                TOTAL OMSET BERSIH ({{ currentShiftData.stats.total_transactions }} Transaksi)
               </div>
               <h2 class="fw-bold m-0 mt-1">
                 {{ rupiah(currentShiftData.stats.total_revenue) }}
               </h2>
+              <div
+                v-if="divisionDiscountGap > 0"
+                class="small mt-1"
+                style="color: #e0f2fe; font-size: 12px;"
+              >
+                Bruto Divisi {{ rupiah(divisionGrossTotal) }} &minus; Potongan Diskon / Voucher {{ rupiah(divisionDiscountGap) }}
+              </div>
             </div>
 
             <!-- Payment Method Breakdown -->
@@ -176,13 +186,13 @@
             <!-- Cash Variance -->
             <div class="p-3 rounded mb-3" :class="varianceClass">
               <div class="d-flex justify-content-between align-items-center">
-                <span>Selisih Kas Fisik:</span>
+                <span class="fw-semibold">Selisih Kas Fisik:</span>
                 <h4 class="m-0 fw-bold">
                   {{ (cashVariance >= 0 ? '+' : '') + rupiah(cashVariance) }}
                 </h4>
               </div>
-              <small class="d-block mt-1">
-                {{ cashVariance === 0 ? '✓ Kas Pas (Sempurna)' : cashVariance > 0 ? 'Uang Lebih di Laci' : 'Uang Kurang / Minus di Laci' }}
+              <small class="d-block mt-1 fw-medium">
+                {{ cashVariance === 0 ? 'Kas Pas (Sesuai Sistem)' : cashVariance > 0 ? 'Uang Lebih di Laci' : 'Uang Kurang / Minus di Laci' }}
               </small>
             </div>
 
@@ -552,15 +562,27 @@ const paymentRows = computed(() => {
   return rows.map(r => ({ ...r, share: total > 0 ? Math.round((r.amount / total) * 100) : 0 }))
 })
 
+const divisionGrossTotal = computed(() => {
+  const s = currentShiftData.value?.stats
+  if (!s) return 0
+  return (Number(s.playground_sales) || 0) + (Number(s.cafe_sales) || 0)
+})
+
+const divisionDiscountGap = computed(() => {
+  const s = currentShiftData.value?.stats
+  if (!s) return 0
+  return Math.max(0, divisionGrossTotal.value - (Number(s.total_revenue) || 0))
+})
+
 const cashVariance = computed(() => {
   if (!currentShiftData.value?.stats) return 0
   return Number(actualClosingCash.value || 0) - currentShiftData.value.stats.expected_cash_drawer
 })
 
 const varianceClass = computed(() => {
-  if (cashVariance.value === 0) return 'bg-success text-white'
-  if (cashVariance.value > 0) return 'bg-warning text-dark'
-  return 'bg-danger text-white'
+  if (cashVariance.value === 0) return 'variance-ok'
+  if (cashVariance.value > 0) return 'variance-warn'
+  return 'variance-bad'
 })
 
 const isOpenShiftDisabled = computed(() => {
@@ -710,6 +732,74 @@ onMounted(() => {
 <style scoped>
 .closing-shift-page {
   min-height: calc(100vh - 120px);
+}
+
+.pt-page-bar {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 14px 18px;
+}
+
+.pt-btn-outline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #334155;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+
+.pt-btn-outline:hover {
+  background: #f8fafc;
+  color: #0284c7;
+  border-color: #94a3b8;
+}
+
+.pt-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #ffffff;
+  background: #0284c7;
+  border: 1px solid #0284c7;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+
+.pt-btn-primary:hover:not(:disabled) {
+  background: #0369a1;
+}
+
+.pt-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.variance-ok {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+
+.variance-warn {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.variance-bad {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
 }
 
 /* Rincian metode pembayaran */

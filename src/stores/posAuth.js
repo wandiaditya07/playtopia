@@ -30,6 +30,13 @@ export const usePosAuthStore = defineStore('posAuth', () => {
   })
   const remainingSeconds = computed(() => Math.floor(remainingMs.value / 1000))
   const isExpiringSoon = computed(() => remainingMs.value > 0 && remainingMs.value < 5 * 60 * 1000)
+  const roleLabel = computed(() => {
+    if (user.value?.role) return user.value.role
+    if (user.value?.role_name) return user.value.role_name
+    if (Number(user.value?.role_id) === 2) return 'Admin'
+    if (Number(user.value?.role_id) === 1) return 'Owner'
+    return 'Staff'
+  })
 
   function can(menuCode, action = 'can_read') {
     if (user.value?.role === 'Admin' || Number(user.value?.role_id) === 2) return true
@@ -121,6 +128,7 @@ export const usePosAuthStore = defineStore('posAuth', () => {
 
   return {
     user,
+    roleLabel,
     menuGroups,
     permissions,
     expiresAt,

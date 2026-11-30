@@ -17,6 +17,20 @@
         </div>
         <img v-else :src="PlaytopiaLogo" alt="Playtopia" class="pt-logo-img" />
       </router-link>
+
+      <button
+        v-if="!collapsed"
+        type="button"
+        class="pt-pin-btn d-none d-lg-inline-flex"
+        :class="{ active: pinned }"
+        :title="pinned ? 'Lepas kunci sidebar (kembali auto-minimize)' : 'Kunci sidebar agar tetap terbuka'"
+        @click.stop="$emit('toggle-pin')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 17v5" />
+          <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+        </svg>
+      </button>
     </div>
 
     <!-- Clean Minimal User & Role Info -->
@@ -112,9 +126,10 @@ import PlaytopiaP from '@/assets/playtopia-p.png'
 import PlaytopiaT from '@/assets/playtopia-t.png'
 
 defineProps({
-  collapsed: { type: Boolean, default: false }
+  collapsed: { type: Boolean, default: false },
+  pinned: { type: Boolean, default: false }
 })
-const emit = defineEmits(['close-mobile', 'mouseenter-sidebar', 'mouseleave-sidebar'])
+const emit = defineEmits(['close-mobile', 'mouseenter-sidebar', 'mouseleave-sidebar', 'toggle-pin'])
 
 const route = useRoute()
 const auth = usePosAuthStore()
@@ -275,6 +290,7 @@ function getMenuSvg(code) {
 <style scoped>
 .pt-sidebar {
   width: 248px;
+  height: 100%;
   flex-shrink: 0;
   background: #ffffff;
   border-right: 1px solid #e2e8f0;
@@ -290,14 +306,77 @@ function getMenuSvg(code) {
 }
 
 .pt-sidebar-brand {
+  position: relative;
   height: 64px;
-  padding: 0 16px;
+  padding: 0 38px 0 16px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-bottom: 1px solid #f1f5f9;
   overflow: hidden;
   flex-shrink: 0;
+}
+
+.pt-pin-btn {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.pt-pin-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.pt-pin-btn.active {
+  background: #e0f2fe;
+  color: #0284c7;
+  border-color: #bae6fd;
+}
+
+.pt-sidebar-nav {
+  flex: 1 1 0% !important;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.pt-sidebar-nav::-webkit-scrollbar {
+  width: 5px;
+}
+
+.pt-sidebar-nav::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pt-sidebar-nav::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 99px;
+}
+
+.pt-sidebar-nav::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+.pt-sidebar.collapsed .pt-sidebar-nav {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.pt-sidebar.collapsed .pt-sidebar-nav::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .pt-sidebar.collapsed .pt-sidebar-brand {

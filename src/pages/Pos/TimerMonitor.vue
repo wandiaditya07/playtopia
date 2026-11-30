@@ -527,7 +527,7 @@ onUnmounted(() => {
   color: #f8fafc;
   display: flex;
   flex-direction: column;
-  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
   overflow-x: hidden;
 }
 

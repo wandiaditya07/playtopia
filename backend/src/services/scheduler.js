@@ -1,8 +1,10 @@
 import cron from 'node-cron';
 import { pool } from '../db_mysql.js';
 import { sendDailySummaryEmail, getTargetEmail } from './mailer.js';
+import { getBackupConfig, runDatabaseBackup } from './backup.js';
 
 let lastDailyReportSent = null;
+let lastAutoBackupDate = null;
 
 export async function getDailyStats(targetDate = new Date()) {
   const d = new Date(targetDate);
@@ -98,6 +100,24 @@ export function initReportScheduler() {
   cron.schedule('0 22 * * *', async () => {
     console.log('[SCHEDULER] Menjalankan jadwal harian pengiriman email laporan...');
     await triggerDailyEmailReport();
+  });
+
+  // Cek jadwal backup otomatis setiap menit agar perubahan jam dari UI Admin langsung berlaku
+  cron.schedule('* * * * *', async () => {
+    try {
+      const cfg = await getBackupConfig();
+      if (!cfg.auto_enabled) return;
+      const now = new Date();
+      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const todayKey = now.toISOString().slice(0, 10);
+      if (hhmm === cfg.schedule_time && lastAutoBackupDate !== todayKey) {
+        lastAutoBackupDate = todayKey;
+        console.log(`[SCHEDULER] Menjalankan backup database otomatis pk ${hhmm}...`);
+        await runDatabaseBackup({ trigger: 'scheduled' });
+      }
+    } catch (err) {
+      console.error('[SCHEDULER] Gagal backup otomatis:', err.message);
+    }
   });
 
   console.log('⏰ Scheduler Laporan Otomatis via Email AKTIF: Setiap hari pk 22:00 WIB -> ' + getTargetEmail());

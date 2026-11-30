@@ -115,7 +115,7 @@ export async function verifyAndSaveSmtpConfig({ smtp_user, smtp_pass, target_ema
   };
 }
 
-export async function sendEmail({ to, subject, html, text }) {
+export async function sendEmail({ to, subject, html, text, attachments }) {
   const recipient = getTargetEmail(to);
   const smtpUser = (process.env.SMTP_USER || '').trim();
   const from = smtpUser
@@ -128,13 +128,17 @@ export async function sendEmail({ to, subject, html, text }) {
 
   if (transporter) {
     try {
-      const info = await transporter.sendMail({
+      const mailOptions = {
         from,
         to: recipient,
         subject,
         text,
         html
-      });
+      };
+      if (Array.isArray(attachments) && attachments.length > 0) {
+        mailOptions.attachments = attachments;
+      }
+      const info = await transporter.sendMail(mailOptions);
       console.log(`[EMAIL LIVE] Laporan berhasil dikirim ke: ${recipient} (Message ID: ${info.messageId})`);
       return {
         success: true,
