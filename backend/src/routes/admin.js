@@ -24,6 +24,10 @@ import {
   savePhotoByPhone,
   getPhotosByPhones
 } from '../utils/photo.js';
+import {
+  parseBookingNotes,
+  serializeBookingNotes
+} from '../services/groupPass.js';
 
 const router = express.Router();
 
@@ -1306,17 +1310,50 @@ router.post('/members/:id/restore', requirePermission('members', 'update'), asyn
 });
 
 // Bookings
+const ALLOWED_BOOKING_TYPES = new Set(['playdate', 'birthday', 'field_trip', 'corporate', 'other']);
+
+function normalizeBookingType(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'school_trip') return 'field_trip';
+  if (s === 'group') return 'playdate';
+  return ALLOWED_BOOKING_TYPES.has(s) ? s : 'playdate';
+}
+
+function normalizeTimeStr(val, fallback) {
+  const s = String(val || '').trim();
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(s)) {
+    return s.length === 5 ? `${s}:00` : s;
+  }
+  return fallback;
+}
+
 router.get('/bookings', async (req, res) => {
   try {
     const includeDeleted = req.query.include_deleted === '1';
     const [rawBookings] = await pool.query(`
       SELECT b.*, b.booking_no AS booking_code, b.contact_name AS customer_name, b.contact_phone AS customer_phone,
-             b.event_date AS booking_date, b.pax_count AS guest_count, b.deposit_amount AS total, p.name AS package_name
+             b.event_date AS booking_date, b.pax_count AS guest_count,
+             p.name AS package_name, p.base_price AS package_price, p.sku AS package_sku,
+             o.order_no AS order_no
       FROM bookings b
       LEFT JOIN products p ON b.package_product_id = p.id
-      ORDER BY b.event_date DESC, b.id DESC LIMIT 50
+      LEFT JOIN orders o ON b.order_id = o.id
+      ORDER BY b.event_date DESC, b.id DESC LIMIT 100
     `);
-    const bookings = await enrichAndFilterSoftDeletes('bookings', rawBookings, { includeDeleted });
+    const enriched = rawBookings.map((b) => {
+      const parsed = parseBookingNotes(b.notes);
+      const depositAmount = Number(b.deposit_amount) || 0;
+      const totalAmount = parsed.totalAmount !== null ? parsed.totalAmount : depositAmount;
+      return {
+        ...b,
+        total_amount: totalAmount,
+        total: totalAmount,
+        deposit_amount: depositAmount,
+        remaining_amount: Math.max(0, totalAmount - depositAmount),
+        note_text: parsed.noteText
+      };
+    });
+    const bookings = await enrichAndFilterSoftDeletes('bookings', enriched, { includeDeleted });
     res.json({ success: true, data: bookings });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -1327,22 +1364,35 @@ router.post('/bookings', requirePermission('bookings', 'create'), async (req, re
   try {
     const contactName = String(req.body?.contact_name || req.body?.customer_name || '').trim();
     const contactPhone = String(req.body?.contact_phone || req.body?.customer_phone || '').trim();
+    const contactEmail = String(req.body?.contact_email || '').trim() || null;
     const eventDate = String(req.body?.event_date || req.body?.booking_date || '').trim();
-    const paxCount = Math.max(1, Number(req.body?.pax_count || req.body?.guest_count) || 10);
+    const startTime = normalizeTimeStr(req.body?.start_time, '10:00:00');
+    const endTime = normalizeTimeStr(req.body?.end_time, '13:00:00');
+    const rawType = normalizeBookingType(req.body?.booking_type);
+    const bookingType = rawType;
+    const paxCount = Math.max(1, Math.min(500, Number(req.body?.pax_count || req.body?.guest_count) || 10));
+    const packageProductId = req.body?.package_product_id ? Number(req.body.package_product_id) : null;
     const celebrantName = String(req.body?.celebrant_name || '').trim() || null;
-    const depositAmount = Math.max(0, Number(req.body?.deposit_amount || req.body?.total) || 0);
+    const depositAmount = Math.max(0, Number(req.body?.deposit_amount) || 0);
+    const totalAmount = Math.max(depositAmount, Number(req.body?.total_amount ?? req.body?.total) || depositAmount);
+    const noteText = String(req.body?.note_text ?? req.body?.notes ?? '').trim();
+    const outletId = Number(req.body?.outlet_id || req.user?.outlet_id || 1);
 
     if (!contactName || !contactPhone || !eventDate) {
-      return res.status(400).json({ success: false, message: 'Nama kontak, No. HP, dan Tanggal Acara wajib diisi.' });
+      return res.status(400).json({ success: false, message: 'Nama kontak/instansi, No. HP, dan Tanggal Acara wajib diisi.' });
     }
 
     const bookingNo = 'BKG-' + Date.now().toString().slice(-6);
+    const serializedNotes = serializeBookingNotes(totalAmount, noteText);
     const [bInfo] = await pool.query(
-      `INSERT INTO bookings (booking_no, outlet_id, booking_type, contact_name, contact_phone, event_date, start_time, end_time, pax_count, celebrant_name, status, deposit_amount, created_by, created_at, updated_at)
-       VALUES (?, 1, 'birthday', ?, ?, ?, '10:00:00', '13:00:00', ?, ?, 'confirmed', ?, ?, NOW(), NOW())`,
-      [bookingNo, contactName, contactPhone, eventDate, paxCount, celebrantName, depositAmount, req.user.id]
+      `INSERT INTO bookings (booking_no, outlet_id, booking_type, package_product_id, contact_name, contact_phone, contact_email,
+                             event_date, start_time, end_time, pax_count, celebrant_name, notes, status, deposit_amount,
+                             created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, NOW(), NOW())`,
+      [bookingNo, outletId, bookingType, packageProductId, contactName, contactPhone, contactEmail,
+       eventDate, startTime, endTime, paxCount, celebrantName, serializedNotes, depositAmount, req.user.id]
     );
-    await logAudit(req, 'CREATE_BOOKING', 'bookings', bInfo.insertId, { bookingNo, contactName, eventDate });
+    await logAudit(req, 'CREATE_BOOKING', 'bookings', bInfo.insertId, { bookingNo, bookingType, contactName, eventDate, paxCount, totalAmount, depositAmount });
     res.status(201).json({ success: true, message: `Booking #${bookingNo} berhasil dijadwalkan!` });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -1354,21 +1404,34 @@ router.put('/bookings/:id', requirePermission('bookings', 'update'), async (req,
     const id = Number(req.params.id);
     const contactName = String(req.body?.contact_name || req.body?.customer_name || '').trim();
     const contactPhone = String(req.body?.contact_phone || req.body?.customer_phone || '').trim();
+    const contactEmail = String(req.body?.contact_email || '').trim() || null;
     const eventDate = String(req.body?.event_date || req.body?.booking_date || '').trim();
-    const paxCount = Math.max(1, Number(req.body?.pax_count || req.body?.guest_count) || 10);
-    const depositAmount = Math.max(0, Number(req.body?.deposit_amount || req.body?.total) || 0);
+    const startTime = normalizeTimeStr(req.body?.start_time, '10:00:00');
+    const endTime = normalizeTimeStr(req.body?.end_time, '13:00:00');
+    const rawType = normalizeBookingType(req.body?.booking_type);
+    const bookingType = rawType;
+    const paxCount = Math.max(1, Math.min(500, Number(req.body?.pax_count || req.body?.guest_count) || 10));
+    const packageProductId = req.body?.package_product_id ? Number(req.body.package_product_id) : null;
+    const celebrantName = String(req.body?.celebrant_name || '').trim() || null;
+    const depositAmount = Math.max(0, Number(req.body?.deposit_amount) || 0);
+    const totalAmount = Math.max(depositAmount, Number(req.body?.total_amount ?? req.body?.total) || depositAmount);
+    const noteText = String(req.body?.note_text ?? req.body?.notes ?? '').trim();
     const status = String(req.body?.status || 'confirmed').toLowerCase();
 
     if (!Number.isInteger(id) || !contactName || !contactPhone || !eventDate) {
       return res.status(400).json({ success: false, message: 'Data booking tidak valid.' });
     }
+    const serializedNotes = serializeBookingNotes(totalAmount, noteText);
     await pool.query(
       `UPDATE bookings
-       SET contact_name = ?, contact_phone = ?, event_date = ?, pax_count = ?, deposit_amount = ?, status = ?, updated_at = NOW()
+       SET booking_type = ?, package_product_id = ?, contact_name = ?, contact_phone = ?, contact_email = ?,
+           event_date = ?, start_time = ?, end_time = ?, pax_count = ?, celebrant_name = ?, notes = ?,
+           deposit_amount = ?, status = ?, updated_at = NOW()
        WHERE id = ?`,
-      [contactName, contactPhone, eventDate, paxCount, depositAmount, status, id]
+      [bookingType, packageProductId, contactName, contactPhone, contactEmail,
+       eventDate, startTime, endTime, paxCount, celebrantName, serializedNotes, depositAmount, status, id]
     );
-    await logAudit(req, 'UPDATE_BOOKING', 'bookings', id, { contactName, eventDate, status });
+    await logAudit(req, 'UPDATE_BOOKING', 'bookings', id, { bookingType, contactName, eventDate, paxCount, totalAmount, depositAmount, status });
     res.json({ success: true, message: 'Jadwal booking berhasil diperbarui!' });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

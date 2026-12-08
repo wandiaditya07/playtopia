@@ -346,13 +346,17 @@ function initSqliteFallback() {
       package_product_id INTEGER,
       contact_name TEXT NOT NULL,
       contact_phone TEXT NOT NULL,
+      contact_email TEXT,
       event_date TEXT NOT NULL,
       start_time TEXT DEFAULT '10:00:00',
       end_time TEXT DEFAULT '13:00:00',
       pax_count INTEGER DEFAULT 15,
       celebrant_name TEXT,
+      celebrant_age INTEGER,
+      notes TEXT,
       status TEXT DEFAULT 'confirmed',
       deposit_amount REAL DEFAULT 1500000,
+      order_id INTEGER,
       created_by INTEGER,
       created_at TEXT,
       updated_at TEXT
@@ -464,6 +468,19 @@ function initSqliteFallback() {
   const orderCols = sqliteDb.prepare('PRAGMA table_info(orders)').all();
   if (!orderCols.some(c => c.name === 'voucher_id')) {
     sqliteDb.exec('ALTER TABLE orders ADD COLUMN voucher_id INTEGER');
+  }
+  const bookingCols = sqliteDb.prepare('PRAGMA table_info(bookings)').all();
+  if (!bookingCols.some(c => c.name === 'contact_email')) {
+    sqliteDb.exec('ALTER TABLE bookings ADD COLUMN contact_email TEXT');
+  }
+  if (!bookingCols.some(c => c.name === 'celebrant_age')) {
+    sqliteDb.exec('ALTER TABLE bookings ADD COLUMN celebrant_age INTEGER');
+  }
+  if (!bookingCols.some(c => c.name === 'notes')) {
+    sqliteDb.exec('ALTER TABLE bookings ADD COLUMN notes TEXT');
+  }
+  if (!bookingCols.some(c => c.name === 'order_id')) {
+    sqliteDb.exec('ALTER TABLE bookings ADD COLUMN order_id INTEGER');
   }
 
   return sqliteDb;

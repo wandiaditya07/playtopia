@@ -805,11 +805,11 @@
           <thead>
             <tr>
               <PtSortTh label="Kode Booking" sort-key="booking_code" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
-              <PtSortTh label="Nama Pemesan" sort-key="customer_name" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
+              <PtSortTh label="Instansi / Pemesan" sort-key="customer_name" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
               <th>No. Telepon</th>
               <PtSortTh label="Jadwal Kunjungan" sort-key="booking_date" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
-              <PtSortTh label="Jumlah Peserta" sort-key="guest_count" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
-              <PtSortTh label="Total Biaya" sort-key="total" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
+              <PtSortTh label="Kuota Peserta" sort-key="guest_count" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
+              <PtSortTh label="Biaya &amp; DP" sort-key="total" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
               <PtSortTh label="Status" sort-key="status" :active-key="bookingsDt.sortKey.value" :dir="bookingsDt.sortDir.value" @sort="bookingsDt.toggleSort" />
               <th class="text-end">Tindakan</th>
             </tr>
@@ -821,23 +821,64 @@
               </td>
             </tr>
             <tr v-for="b in bookingsDt.paginatedRows.value" :key="b.id" :class="{ 'opacity-75 bg-light': b.is_deleted }">
-              <td class="font-monospace fw-semibold text-dark">{{ b.booking_code }}</td>
+              <td>
+                <div class="font-monospace fw-semibold text-dark">{{ b.booking_code }}</div>
+                <span class="badge bg-secondary-subtle text-dark" style="font-size: 10px;">
+                  {{ bookingTypeLabel(b.booking_type) }}
+                </span>
+              </td>
               <td>
                 <div class="fw-medium text-dark">{{ b.customer_name }}</div>
+                <div v-if="b.celebrant_name" class="text-muted" style="font-size: 11px;">
+                  PIC / Acara: {{ b.celebrant_name }}
+                </div>
                 <div v-if="b.deleted_at" class="text-danger" style="font-size: 11px;">
                   Diarsipkan: {{ fmtDateTime(b.deleted_at) }}
                 </div>
               </td>
               <td>{{ b.customer_phone }}</td>
-              <td>{{ b.booking_date }} ({{ b.start_time }} - {{ b.end_time }})</td>
-              <td><span class="pt-tag">{{ b.guest_count }} Anak</span></td>
-              <td class="fw-semibold text-dark">{{ rupiah(b.total) }}</td>
+              <td>
+                <div>{{ b.booking_date }}</div>
+                <div class="text-muted font-monospace" style="font-size: 11px;">
+                  {{ String(b.start_time || '10:00:00').slice(0, 5) }} - {{ String(b.end_time || '13:00:00').slice(0, 5) }}
+                </div>
+              </td>
+              <td>
+                <span class="pt-tag">{{ b.guest_count }} Pax</span>
+                <div v-if="b.package_name" class="text-muted mt-1" style="font-size: 11px;">
+                  {{ b.package_name }}
+                </div>
+              </td>
+              <td>
+                <div class="fw-semibold text-dark">{{ rupiah(b.total_amount ?? b.total) }}</div>
+                <div class="text-muted" style="font-size: 11px;">
+                  DP: {{ rupiah(b.deposit_amount || 0) }}
+                  <span v-if="b.remaining_amount > 0" class="text-primary fw-semibold">
+                    &bull; Sisa {{ rupiah(b.remaining_amount) }}
+                  </span>
+                </div>
+              </td>
               <td>
                 <span v-if="b.is_deleted" class="pt-status-badge denied">ARSIP</span>
-                <span v-else class="pt-status-badge allowed">{{ String(b.status || 'confirmed').toUpperCase() }}</span>
+                <span v-else class="pt-status-badge" :class="b.status === 'cancelled' ? 'denied' : 'allowed'">
+                  {{ String(b.status || 'confirmed').toUpperCase() }}
+                </span>
+                <div v-if="b.order_no" class="text-success font-monospace mt-1" style="font-size: 10.5px;">
+                  {{ b.order_no }}
+                </div>
               </td>
               <td class="text-end">
-                <div class="d-inline-flex gap-1">
+                <div class="d-inline-flex gap-1 flex-wrap justify-content-end">
+                  <button
+                    v-if="!b.is_deleted && !b.order_id && b.status !== 'completed' && b.status !== 'cancelled'"
+                    type="button"
+                    class="pt-btn-primary"
+                    style="padding: 4px 10px; font-size: 12px;"
+                    title="Tarik booking ini ke Kasir POS untuk pelunasan & terbit QR rombongan"
+                    @click="checkInBookingToPos(b)"
+                  >
+                    Check-in Kasir
+                  </button>
                   <button
                     v-if="b.is_deleted"
                     type="button"
@@ -1814,45 +1855,103 @@
 
     <!-- Modal Booking -->
     <div v-if="showBookingModal" class="pt-modal-backdrop" @click.self="showBookingModal = false">
-      <div class="pt-panel" style="max-width: 460px; width: 100%;">
+      <div class="pt-panel" style="max-width: 560px; width: 100%; max-height: 92vh; overflow-y: auto;">
         <div class="pt-panel-header d-flex justify-content-between align-items-center">
           <span class="fw-semibold text-dark">{{ bookingForm.id ? 'Ubah Booking Rombongan' : 'Tambah Booking Rombongan' }}</span>
           <button type="button" class="btn-close btn-sm" @click="showBookingModal = false" />
         </div>
         <div class="p-3">
-          <div class="mb-2">
-            <label class="form-label small fw-semibold">Nama Pemesan / Instansi</label>
-            <input v-model.trim="bookingForm.customer_name" type="text" class="form-control" placeholder="Nama pemesan atau sekolah">
+          <div class="row g-2 mb-2">
+            <div class="col-5">
+              <label class="form-label small fw-semibold">Jenis Acara</label>
+              <select v-model="bookingForm.booking_type" class="form-select form-select-sm">
+                <option value="field_trip">Rombongan Sekolah / Field Trip</option>
+                <option value="playdate">Rombongan Umum / Playdate</option>
+                <option value="birthday">Ulang Tahun</option>
+                <option value="corporate">Corporate / Instansi</option>
+                <option value="other">Lainnya</option>
+              </select>
+            </div>
+            <div class="col-7">
+              <label class="form-label small fw-semibold">Nama Instansi / Parent</label>
+              <input v-model.trim="bookingForm.customer_name" type="text" class="form-control form-control-sm" placeholder="Contoh: SDN 1 Depok / Ibu Sari">
+            </div>
           </div>
+
           <div class="row g-2 mb-2">
             <div class="col-6">
-              <label class="form-label small fw-semibold">No. Telepon</label>
-              <input v-model.trim="bookingForm.customer_phone" type="text" class="form-control" placeholder="0812...">
+              <label class="form-label small fw-semibold">No. Telepon / WA</label>
+              <input v-model.trim="bookingForm.customer_phone" type="text" class="form-control form-control-sm" placeholder="0812...">
             </div>
             <div class="col-6">
+              <label class="form-label small fw-semibold">Nama PIC / Yang Ultah (Opsional)</label>
+              <input v-model.trim="bookingForm.celebrant_name" type="text" class="form-control form-control-sm" placeholder="Guru pendamping / Nama anak">
+            </div>
+          </div>
+
+          <div class="row g-2 mb-2">
+            <div class="col-4">
               <label class="form-label small fw-semibold">Tanggal Kunjungan</label>
-              <input v-model="bookingForm.booking_date" type="date" class="form-control">
+              <input v-model="bookingForm.booking_date" type="date" class="form-control form-control-sm">
+            </div>
+            <div class="col-4">
+              <label class="form-label small fw-semibold">Jam Mulai</label>
+              <input v-model="bookingForm.start_time" type="time" class="form-control form-control-sm">
+            </div>
+            <div class="col-4">
+              <label class="form-label small fw-semibold">Jam Selesai</label>
+              <input v-model="bookingForm.end_time" type="time" class="form-control form-control-sm">
             </div>
           </div>
+
+          <div class="row g-2 mb-2">
+            <div class="col-8">
+              <label class="form-label small fw-semibold">Paket Tiket Playground</label>
+              <select v-model="bookingForm.package_product_id" class="form-select form-select-sm" @change="onBookingPackageChange">
+                <option :value="null">-- Pilih Paket Tiket (Opsional) --</option>
+                <option v-for="pkg in playgroundPackages" :key="pkg.id" :value="pkg.id">
+                  {{ pkg.name }} ({{ rupiah(pkg.price) }})
+                </option>
+              </select>
+            </div>
+            <div class="col-4">
+              <label class="form-label small fw-semibold">Kuota Peserta (1–500)</label>
+              <input v-model.number="bookingForm.guest_count" type="number" min="1" max="500" class="form-control form-control-sm" @change="onBookingPackageChange">
+            </div>
+          </div>
+
+          <div class="row g-2 mb-2">
+            <div class="col-6">
+              <label class="form-label small fw-semibold">Total Biaya Kesepakatan (Rp)</label>
+              <input v-model.number="bookingForm.total_amount" type="number" min="0" step="10000" class="form-control form-control-sm">
+            </div>
+            <div class="col-6">
+              <label class="form-label small fw-semibold">DP / Deposit Dibayar (Rp)</label>
+              <input v-model.number="bookingForm.deposit_amount" type="number" min="0" step="10000" class="form-control form-control-sm">
+            </div>
+          </div>
+
+          <div class="p-2 rounded bg-light border d-flex justify-content-between align-items-center mb-2 small">
+            <span class="text-muted">Sisa Pelunasan saat Check-in Kasir:</span>
+            <strong class="text-primary">{{ rupiah(Math.max(0, (Number(bookingForm.total_amount) || 0) - (Number(bookingForm.deposit_amount) || 0))) }}</strong>
+          </div>
+
           <div class="row g-2 mb-3">
-            <div class="col-6">
-              <label class="form-label small fw-semibold">Jumlah Peserta</label>
-              <input v-model.number="bookingForm.guest_count" type="number" min="5" class="form-control">
+            <div :class="bookingForm.id ? 'col-7' : 'col-12'">
+              <label class="form-label small fw-semibold">Catatan Tambahan</label>
+              <input v-model.trim="bookingForm.note_text" type="text" class="form-control form-control-sm" placeholder="Contoh: Rombongan TK B, butuh 30 gelang">
             </div>
-            <div class="col-6">
-              <label class="form-label small fw-semibold">Total Biaya (Rp)</label>
-              <input v-model.number="bookingForm.total" type="number" step="100000" class="form-control">
+            <div v-if="bookingForm.id" class="col-5">
+              <label class="form-label small fw-semibold">Status Booking</label>
+              <select v-model="bookingForm.status" class="form-select form-select-sm">
+                <option value="confirmed">Confirmed</option>
+                <option value="pending">Pending</option>
+                <option value="completed">Completed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
             </div>
           </div>
-          <div v-if="bookingForm.id" class="mb-3">
-            <label class="form-label small fw-semibold">Status Booking</label>
-            <select v-model="bookingForm.status" class="form-select">
-              <option value="confirmed">Confirmed</option>
-              <option value="pending">Pending</option>
-              <option value="completed">Completed</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
-          </div>
+
           <div class="d-flex justify-content-end gap-2">
             <button type="button" class="pt-btn-outline" @click="showBookingModal = false">Batal</button>
             <button
@@ -2218,7 +2317,7 @@ Content-Type: application/json</pre>
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/utils/posApi'
 import { getToken } from '@/utils/posSession'
 import { rupiah, fmtDateTime } from '@/utils/format'
@@ -2232,6 +2331,7 @@ import PhotoPreviewModal from '@/components/PosLayout/PhotoPreviewModal.vue'
 const previewPhoto = ref(null)
 
 const route = useRoute()
+const router = useRouter()
 const auth = usePosAuthStore()
 const isAdmin = computed(() => auth.user?.role === 'Admin' || Number(auth.user?.role_id) === 2)
 
@@ -2309,6 +2409,7 @@ const selectedOrderModal = ref(null)
 const detailLoading = ref(false)
 const accessLogs = ref([])
 const bookings = ref([])
+const playgroundPackages = ref([])
 const waiversList = ref([])
 const closingShifts = ref([])
 const closingSearch = ref('')
@@ -2983,13 +3084,46 @@ function setItemSalesAllTime() {
 const showBookingModal = ref(false)
 const bookingForm = reactive({
   id: null,
+  booking_type: 'field_trip',
   customer_name: '',
   customer_phone: '',
+  celebrant_name: '',
   booking_date: new Date().toISOString().slice(0, 10),
-  guest_count: 15,
-  total: 1500000,
+  start_time: '10:00',
+  end_time: '13:00',
+  package_product_id: null,
+  guest_count: 30,
+  total_amount: 1500000,
+  deposit_amount: 500000,
+  note_text: '',
   status: 'confirmed'
 })
+
+function bookingTypeLabel(type) {
+  const map = {
+    field_trip: 'Sekolah',
+    school_trip: 'Sekolah',
+    playdate: 'Rombongan',
+    group: 'Rombongan',
+    birthday: 'Ultah',
+    corporate: 'Corporate',
+    other: 'Lainnya'
+  }
+  return map[String(type || '').toLowerCase()] || 'Rombongan'
+}
+
+function onBookingPackageChange() {
+  const pkg = playgroundPackages.value.find(p => Number(p.id) === Number(bookingForm.package_product_id))
+  if (!pkg) return
+  const pax = Math.max(1, Number(bookingForm.guest_count) || 1)
+  const isMultiPack = Number(pkg.covers_children || 1) > 1
+  const packsNeeded = isMultiPack ? Math.ceil(pax / Number(pkg.covers_children || 1)) : pax
+  bookingForm.total_amount = Math.round((Number(pkg.price) || 0) * packsNeeded)
+}
+
+function checkInBookingToPos(b) {
+  router.push({ path: '/app/pos', query: { booking: b.booking_code } })
+}
 
 const showWaiverModal = ref(false)
 const waiverEditForm = reactive({
@@ -3046,7 +3180,7 @@ async function loadAll() {
   try {
     const dateParam = itemSalesMode.value === 'all' ? 'all' : (itemSalesDate.value || todayDateStr)
     const archParam = showArchived.value ? 'include_deleted=1' : ''
-    const [txRes, logRes, bookRes, sysRes, wavRes, shiftHistRes, runtimeRes, backupRes] = await Promise.all([
+    const [txRes, logRes, bookRes, sysRes, wavRes, shiftHistRes, runtimeRes, backupRes, prodRes] = await Promise.all([
       api('/transactions'),
       api('/simulator/logs'),
       api(`/admin/bookings${archParam ? `?${archParam}` : ''}`),
@@ -3054,8 +3188,12 @@ async function loadAll() {
       api('/waivers').catch(() => ({ success: false })),
       api('/shifts/history').catch(() => ({ success: false })),
       api('/admin/runtime-config').catch(() => ({ success: false })),
-      api('/admin/backups').catch(() => ({ success: false }))
+      api('/admin/backups').catch(() => ({ success: false })),
+      api('/products').catch(() => ({ success: false }))
     ])
+    if (prodRes.success && Array.isArray(prodRes.data)) {
+      playgroundPackages.value = prodRes.data.filter(p => p.category === 'PLAYGROUND' || p.product_type === 'ticket' || p.product_type === 'package')
+    }
     if (txRes.success) orders.value = txRes.data || []
     if (logRes.success) accessLogs.value = logRes.data || []
     if (bookRes.success) bookings.value = bookRes.data || []
@@ -3092,20 +3230,39 @@ async function loadAll() {
 function openBookingModal(b = null) {
   if (b) {
     bookingForm.id = b.id
+    bookingForm.booking_type = b.booking_type || 'group'
     bookingForm.customer_name = b.customer_name || ''
     bookingForm.customer_phone = b.customer_phone || ''
+    bookingForm.celebrant_name = b.celebrant_name || ''
     bookingForm.booking_date = b.booking_date ? String(b.booking_date).slice(0, 10) : new Date().toISOString().slice(0, 10)
+    bookingForm.start_time = String(b.start_time || '10:00:00').slice(0, 5)
+    bookingForm.end_time = String(b.end_time || '13:00:00').slice(0, 5)
+    bookingForm.package_product_id = b.package_product_id ? Number(b.package_product_id) : null
     bookingForm.guest_count = Number(b.guest_count || 15)
-    bookingForm.total = Number(b.total || 0)
+    bookingForm.total_amount = Number(b.total_amount ?? b.total ?? 0)
+    bookingForm.deposit_amount = Number(b.deposit_amount || 0)
+    bookingForm.note_text = b.note_text || ''
     bookingForm.status = String(b.status || 'confirmed').toLowerCase()
   } else {
+    const firstPkg = playgroundPackages.value[0] || null
     bookingForm.id = null
+    bookingForm.booking_type = 'field_trip'
     bookingForm.customer_name = ''
     bookingForm.customer_phone = ''
+    bookingForm.celebrant_name = ''
     bookingForm.booking_date = new Date().toISOString().slice(0, 10)
-    bookingForm.guest_count = 15
-    bookingForm.total = 1500000
+    bookingForm.start_time = '10:00'
+    bookingForm.end_time = '13:00'
+    bookingForm.package_product_id = firstPkg ? Number(firstPkg.id) : null
+    bookingForm.guest_count = 30
+    bookingForm.deposit_amount = 500000
+    bookingForm.note_text = ''
     bookingForm.status = 'confirmed'
+    if (firstPkg) {
+      onBookingPackageChange()
+    } else {
+      bookingForm.total_amount = 1500000
+    }
   }
   showBookingModal.value = true
 }

@@ -186,6 +186,138 @@
             </button>
           </div>
           <div class="card-body">
+            <!-- Mode Rombongan & Check-in Booking (Parent + Kuota 1..N) -->
+            <div class="pos-lookup-box mb-2">
+              <div class="d-flex justify-content-between align-items-center mb-1">
+                <div class="form-check form-switch mb-0">
+                  <input
+                    id="group-mode-switch"
+                    v-model="isGroupMode"
+                    class="form-check-input"
+                    type="checkbox"
+                    :disabled="!!selectedBooking || submitting"
+                    @change="onToggleGroupMode"
+                  >
+                  <label class="pos-lookup-label form-check-label m-0" for="group-mode-switch">
+                    Mode Rombongan (1 Parent + Kuota)
+                  </label>
+                </div>
+                <router-link to="/app/bookings" class="pos-lookup-link">
+                  Jadwal Booking ↗
+                </router-link>
+              </div>
+
+              <!-- Tarik Kode Booking (opsional) -->
+              <div class="input-group input-group-sm mb-1">
+                <input
+                  v-model.trim="bookingQuery"
+                  type="text"
+                  class="form-control"
+                  placeholder="Kode Booking BKG-... / Sekolah / HP"
+                  :disabled="bookingBusy || !!selectedBooking || submitting"
+                  @keyup.enter="lookupBooking()"
+                >
+                <button
+                  v-if="!selectedBooking"
+                  type="button"
+                  class="btn pos-btn-muted px-3"
+                  :disabled="bookingBusy || submitting"
+                  @click="lookupBooking()"
+                >
+                  {{ bookingBusy ? '...' : 'Cek' }}
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="btn btn-outline-danger"
+                  :disabled="submitting"
+                  @click="clearBooking"
+                >
+                  Lepas
+                </button>
+              </div>
+              <div v-if="bookingError" class="small text-danger mt-1" style="font-size: 11.5px;">
+                {{ bookingError }}
+              </div>
+
+              <!-- Dropdown hasil pencarian booking jika > 1 -->
+              <div v-if="bookingResults.length > 0 && !selectedBooking" class="mt-2 bg-white rounded border p-1" style="max-height: 140px; overflow-y: auto;">
+                <button
+                  v-for="b in bookingResults"
+                  :key="b.id"
+                  type="button"
+                  class="btn btn-sm btn-light w-100 text-start mb-1 d-flex justify-content-between align-items-center"
+                  style="font-size: 11.5px;"
+                  @click="selectBookingRecord(b)"
+                >
+                  <span>
+                    <strong class="font-monospace">{{ b.booking_code }}</strong> — {{ b.customer_name }}
+                    <span class="text-muted">({{ b.booking_date }})</span>
+                  </span>
+                  <span class="badge bg-info-subtle text-info">{{ b.pax_count || b.guest_count }} Pax</span>
+                </button>
+              </div>
+
+              <!-- Detail Form Rombongan Aktif -->
+              <div v-if="isGroupMode" class="mt-2 bg-white rounded border p-2 small">
+                <div v-if="selectedBooking" class="alert alert-info py-1 px-2 mb-2 d-flex justify-content-between align-items-center" style="font-size: 11.5px;">
+                  <span>Booking <strong>{{ selectedBooking.booking_code }}</strong> · DP {{ rupiah(selectedBooking.deposit_amount || 0) }}</span>
+                  <span class="badge bg-primary">{{ selectedBooking.pax_count || selectedBooking.guest_count }} Pax</span>
+                </div>
+
+                <div class="row g-2 mb-2">
+                  <div class="col-8">
+                    <label class="form-label mb-1 fw-semibold" style="font-size: 11px;">Nama Parent / Instansi (Wajib)</label>
+                    <input
+                      v-model.trim="groupParentName"
+                      type="text"
+                      maxlength="100"
+                      class="form-control form-control-sm"
+                      :class="{ 'is-invalid': !groupParentName.trim() }"
+                      placeholder="Misal: SDN 1 Depok"
+                      :disabled="submitting"
+                    >
+                  </div>
+                  <div class="col-4">
+                    <label class="form-label mb-1 fw-semibold" style="font-size: 11px;">Kuota (1–500)</label>
+                    <input
+                      v-model.number="groupQuota"
+                      type="number"
+                      min="1"
+                      max="500"
+                      class="form-control form-control-sm text-center fw-bold"
+                      :disabled="submitting"
+                      @change="syncPlaygroundQtyWithGroupQuota"
+                    >
+                  </div>
+                </div>
+
+                <div>
+                  <label class="form-label mb-1 fw-semibold" style="font-size: 11px;">Format QR / Gelang Gate</label>
+                  <div class="btn-group btn-group-sm w-100" role="group">
+                    <button
+                      type="button"
+                      class="btn"
+                      :class="groupPassMode === 'MASTER_QR' ? 'btn-primary fw-semibold' : 'btn-outline-secondary'"
+                      :disabled="submitting"
+                      @click="groupPassMode = 'MASTER_QR'"
+                    >
+                      1 QR Induk (Kuota 1–{{ groupQuota }})
+                    </button>
+                    <button
+                      type="button"
+                      class="btn"
+                      :class="groupPassMode === 'INDIVIDUAL_TICKETS' ? 'btn-primary fw-semibold' : 'btn-outline-secondary'"
+                      :disabled="submitting"
+                      @click="groupPassMode = 'INDIVIDUAL_TICKETS'"
+                    >
+                      {{ groupQuota }} QR Bernomor (#1..#{{ groupQuota }})
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <!-- Tarik Data Waiver Online (Poin 15, 16, 17) -->
             <div class="pos-lookup-box mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
@@ -514,7 +646,7 @@
                   <button
                     type="button"
                     class="btn btn-outline-secondary"
-                    :disabled="item.qty >= 99 || submitting"
+                    :disabled="item.qty >= 500 || submitting"
                     @click="changeQty(item, 1)"
                   >
                     +
@@ -531,7 +663,15 @@
               </div>
 
               <div
-                v-if="item.category === 'PLAYGROUND'"
+                v-if="item.category === 'PLAYGROUND' && isGroupMode"
+                class="mt-2 px-2 py-1 rounded bg-light border d-flex justify-content-between align-items-center"
+                style="font-size: 11.5px;"
+              >
+                <span class="text-muted">Parent Rombongan: <strong class="text-dark">{{ groupParentName || 'Belum diisi' }}</strong></span>
+                <span class="badge bg-info-subtle text-info">{{ groupPassMode === 'MASTER_QR' ? `1 QR · ${groupQuota} Pax` : `${groupQuota} QR` }}</span>
+              </div>
+              <div
+                v-else-if="item.category === 'PLAYGROUND'"
                 class="mt-2"
               >
                 <input
@@ -580,8 +720,15 @@
                 <span>Total Gabungan Diskon (Member + Voucher)</span>
                 <span>- {{ rupiah(discountAmount) }}</span>
               </div>
+              <div
+                v-if="depositAppliedAmount > 0"
+                class="d-flex justify-content-between text-info fw-semibold"
+              >
+                <span>DP Booking ({{ selectedBooking?.booking_code }})</span>
+                <span>- {{ rupiah(depositAppliedAmount) }}</span>
+              </div>
               <div class="pos-total-box d-flex justify-content-between align-items-center mt-2">
-                <span class="pos-total-label">TOTAL</span>
+                <span class="pos-total-label">{{ depositAppliedAmount > 0 ? 'SISA BAYAR' : 'TOTAL' }}</span>
                 <span class="pos-total-amount">{{ rupiah(cartTotal) }}</span>
               </div>
 
@@ -950,10 +1097,28 @@
               <span>Diskon Voucher {{ receipt.voucher_code ? `(${receipt.voucher_code})` : '' }}</span>
               <span>- {{ rupiah(receipt.voucher_discount) }}</span>
             </div>
+            <div
+              v-if="receipt.deposit_applied > 0"
+              class="d-flex justify-content-between py-1 text-info"
+            >
+              <span>DP Booking {{ receipt.booking_code ? `(${receipt.booking_code})` : '' }}</span>
+              <span>- {{ rupiah(receipt.deposit_applied) }}</span>
+            </div>
             <div class="receipt-dashed-divider my-1" />
             <div class="d-flex justify-content-between py-1 fw-bold fs-6 text-dark">
-              <span>TOTAL</span>
+              <span>{{ receipt.deposit_applied > 0 ? 'SISA PELUNASAN' : 'TOTAL' }}</span>
               <span>{{ rupiah(receipt.total_amount) }}</span>
+            </div>
+            <div
+              v-if="receipt.group_info"
+              class="p-2 my-1 rounded border bg-light text-center"
+              style="font-size: 11px;"
+            >
+              <div class="fw-bold text-dark">ROMBONGAN: {{ receipt.group_info.parent_name }}</div>
+              <div class="text-muted">
+                Kuota: <strong>1–{{ receipt.group_info.total_quota }} Orang</strong> &middot;
+                {{ receipt.group_info.pass_mode === 'MASTER_QR' ? '1 QR Induk Gate' : `${receipt.group_info.total_quota} QR Terpisah` }}
+              </div>
             </div>
             <template v-if="receipt.cash_received !== null">
               <div class="d-flex justify-content-between py-1">
@@ -1048,12 +1213,14 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '@/utils/posApi'
 import { rupiah, fmtDateTime } from '@/utils/format'
 import { usePosAuthStore } from '@/stores/posAuth'
 import QrImage from '@/components/PosLayout/QrImage.vue'
 import PhotoPreviewModal from '@/components/PosLayout/PhotoPreviewModal.vue'
 
+const route = useRoute()
 const auth = usePosAuthStore()
 
 const paymentMethods = [
@@ -1096,6 +1263,17 @@ const waiverError = ref('')
 const waiverShownOnDisplay = ref(false)
 const previewPhoto = ref(null)
 const waiverPublicUrl = computed(() => `${window.location.origin}/waiver`)
+
+// Mode Rombongan & Check-in Booking state
+const isGroupMode = ref(false)
+const groupParentName = ref('')
+const groupQuota = ref(30)
+const groupPassMode = ref('MASTER_QR')
+const bookingQuery = ref('')
+const selectedBooking = ref(null)
+const bookingResults = ref([])
+const bookingBusy = ref(false)
+const bookingError = ref('')
 
 const showPayment = ref(false)
 const paymentMethod = ref('CASH')
@@ -1189,7 +1367,11 @@ const voucherDiscountAmount = computed(() => {
   return Math.min(raw, remainingAfterMember)
 })
 const discountAmount = computed(() => memberDiscountAmount.value + voucherDiscountAmount.value)
-const cartTotal = computed(() => Math.max(0, cartSubtotal.value - discountAmount.value))
+const totalAfterDiscount = computed(() => Math.max(0, cartSubtotal.value - discountAmount.value))
+const depositAppliedAmount = computed(() =>
+  selectedBooking.value ? Math.min(totalAfterDiscount.value, Number(selectedBooking.value.deposit_amount) || 0) : 0
+)
+const cartTotal = computed(() => Math.max(0, totalAfterDiscount.value - depositAppliedAmount.value))
 const cashChange = computed(() => (Number(cashGiven.value) || 0) - cartTotal.value)
 
 const quickCash = computed(() => {
@@ -1199,18 +1381,32 @@ const quickCash = computed(() => {
 })
 
 const canEditCart = computed(() => !!shift.value && !submitting.value && !showPayment.value)
-const missingVisitor = computed(() =>
-  cart.value.some(i => i.category === 'PLAYGROUND' && !i.visitor_name.trim())
+const missingVisitor = computed(() => {
+  if (isGroupMode.value) {
+    return !groupParentName.value.trim() || Number(groupQuota.value) < 1
+  }
+  return cart.value.some(i => i.category === 'PLAYGROUND' && !i.visitor_name.trim())
+})
+
+const hasGroupTicketItem = computed(() =>
+  !isGroupMode.value || cart.value.some(i => i.category === 'PLAYGROUND')
 )
 
 const checkoutBlockReason = computed(() => {
   if (!shift.value) return 'Buka shift terlebih dahulu.'
   if (cart.value.length === 0) return ''
-  if (missingVisitor.value) return 'Isi nama pengunjung untuk semua tiket playground.'
+  if (isGroupMode.value && !cart.value.some(i => i.category === 'PLAYGROUND')) return 'Tambahkan minimal 1 tiket playground untuk rombongan.'
+  if (isGroupMode.value && !groupParentName.value.trim()) return 'Isi Nama Parent / Instansi rombongan terlebih dahulu.'
+  if (!isGroupMode.value && missingVisitor.value) return 'Isi nama pengunjung untuk semua tiket playground.'
   return ''
 })
 const canCheckout = computed(() =>
-  !!shift.value && cart.value.length > 0 && !missingVisitor.value && cartTotal.value > 0 && !submitting.value
+  !!shift.value &&
+  cart.value.length > 0 &&
+  hasGroupTicketItem.value &&
+  !missingVisitor.value &&
+  (cartTotal.value > 0 || (!!selectedBooking.value && depositAppliedAmount.value > 0)) &&
+  !submitting.value
 )
 
 const canPay = computed(() => {
@@ -1266,7 +1462,7 @@ function addToCart(product) {
   if (!canEditCart.value) return
   const existing = cart.value.find(i => i.product_id === product.id)
   if (existing) {
-    if (existing.qty < 99) existing.qty += 1
+    if (existing.qty < 500) existing.qty += 1
     autoAssignWaiverChildrenToCart()
     return
   }
@@ -1275,6 +1471,7 @@ function addToCart(product) {
     name: product.name,
     category: product.category,
     price: product.price,
+    covers_children: Number(product.covers_children || 1),
     duration_minutes: product.duration_minutes,
     qty: 1,
     visitor_name: ''
@@ -1414,8 +1611,11 @@ function clearWaiver() {
 }
 
 function changeQty(item, delta) {
-  const nextQty = Math.min(99, Math.max(1, item.qty + delta))
+  const nextQty = Math.min(500, Math.max(1, item.qty + delta))
   item.qty = nextQty
+  if (isGroupMode.value && !selectedBooking.value && item.category === 'PLAYGROUND') {
+    groupQuota.value = nextQty * Math.max(1, Number(item.covers_children || 1))
+  }
   if (delta < 0 && item.category === 'PLAYGROUND' && item.visitor_name) {
     const names = item.visitor_name.split(',').map(s => s.trim()).filter(Boolean)
     if (names.length > nextQty) {
@@ -1428,11 +1628,103 @@ function removeFromCart(item) {
   cart.value = cart.value.filter(i => i !== item)
 }
 
+function clearBooking() {
+  selectedBooking.value = null
+  bookingResults.value = []
+  bookingQuery.value = ''
+  bookingError.value = ''
+}
+
+function resetGroupMode() {
+  isGroupMode.value = false
+  groupParentName.value = ''
+  groupQuota.value = 30
+  groupPassMode.value = 'MASTER_QR'
+  clearBooking()
+}
+
+function onToggleGroupMode() {
+  if (isGroupMode.value) {
+    const totalPg = cart.value
+      .filter(i => i.category === 'PLAYGROUND')
+      .reduce((s, i) => s + (i.qty * Math.max(1, Number(i.covers_children || 1))), 0)
+    if (totalPg > 1) groupQuota.value = totalPg
+    if (!groupParentName.value && selectedWaiver.value?.parent_name) {
+      groupParentName.value = selectedWaiver.value.parent_name
+    }
+  }
+}
+
+function syncPlaygroundQtyWithGroupQuota() {
+  const cleanQuota = Math.max(1, Math.min(500, Number(groupQuota.value) || 1))
+  groupQuota.value = cleanQuota
+  if (selectedBooking.value) return
+  const pgItem = cart.value.find(i => i.category === 'PLAYGROUND' && Number(i.covers_children || 1) === 1)
+  if (pgItem) {
+    pgItem.qty = cleanQuota
+  }
+}
+
+async function lookupBooking(explicitQuery = null) {
+  const q = String(explicitQuery ?? bookingQuery.value ?? '').trim()
+  if (bookingBusy.value) return
+  bookingBusy.value = true
+  bookingError.value = ''
+  bookingResults.value = []
+  try {
+    const res = await api(`/transactions/bookings?q=${encodeURIComponent(q)}`)
+    const list = Array.isArray(res.data) ? res.data : []
+    if (list.length === 0) {
+      bookingError.value = 'Booking aktif tidak ditemukan.'
+    } else if (list.length === 1) {
+      selectBookingRecord(list[0])
+    } else {
+      const exact = list.find(b => String(b.booking_code || '').toUpperCase() === q.toUpperCase())
+      if (exact) selectBookingRecord(exact)
+      else bookingResults.value = list
+    }
+  } catch (err) {
+    bookingError.value = err.message || 'Gagal mencari jadwal booking.'
+  } finally {
+    bookingBusy.value = false
+  }
+}
+
+function selectBookingRecord(b) {
+  selectedBooking.value = b
+  bookingQuery.value = b.booking_code
+  bookingResults.value = []
+  bookingError.value = ''
+  isGroupMode.value = true
+  groupParentName.value = b.customer_name || ''
+  groupQuota.value = Math.max(1, Number(b.pax_count || b.guest_count) || 15)
+
+  // Masukkan paket tiket booking ke keranjang (gantikan item tiket sebelumnya)
+  cart.value = cart.value.filter(i => i.category !== 'PLAYGROUND')
+  const matchedPkg =
+    products.value.find(p => Number(p.id) === Number(b.package_product_id)) ||
+    products.value.find(p => p.category === 'PLAYGROUND')
+  if (matchedPkg) {
+    const agreedTotal = Number(b.total_amount ?? matchedPkg.price) || 0
+    cart.value.unshift({
+      product_id: matchedPkg.id,
+      name: `${matchedPkg.name} (Booking ${b.booking_code})`,
+      category: matchedPkg.category,
+      price: agreedTotal,
+      covers_children: Number(matchedPkg.covers_children || 1),
+      duration_minutes: matchedPkg.duration_minutes,
+      qty: 1,
+      visitor_name: b.customer_name || ''
+    })
+  }
+}
+
 function clearCart() {
   cart.value = []
   clearMember()
   clearVoucher()
   clearWaiver()
+  resetGroupMode()
 }
 
 // Voucher Potongan Diskon (Poin 3)
@@ -1530,7 +1822,7 @@ async function submitTransaction() {
     const res = await api('/transactions', {
       method: 'POST',
       body: {
-        customer_name: selectedWaiver.value?.parent_name || cart.value.find(i => i.category === 'PLAYGROUND')?.visitor_name.trim() || 'Pengunjung Umum',
+        customer_name: (isGroupMode.value ? groupParentName.value.trim() : '') || selectedWaiver.value?.parent_name || cart.value.find(i => i.category === 'PLAYGROUND')?.visitor_name.trim() || 'Pengunjung Umum',
         payment_method: paymentMethod.value,
         payment_reference: paymentReference.value || undefined,
         card_last4: cardLast4.value || undefined,
@@ -1538,6 +1830,14 @@ async function submitTransaction() {
         voucher_id: (appliedVoucher.value && voucherDiscountAmount.value > 0) ? appliedVoucher.value.id : null,
         voucher_code: (appliedVoucher.value && voucherDiscountAmount.value > 0) ? appliedVoucher.value.code : null,
         cash_given: paymentMethod.value === 'CASH' ? Number(cashGiven.value) : undefined,
+        booking_id: selectedBooking.value?.id ?? null,
+        group: isGroupMode.value
+          ? {
+              parent_name: groupParentName.value.trim(),
+              total_quota: Math.max(1, Number(groupQuota.value) || 1),
+              pass_mode: groupPassMode.value
+            }
+          : null,
         items: cart.value.map(i => ({
           product_id: i.product_id,
           qty: i.qty,
@@ -1565,6 +1865,7 @@ async function submitTransaction() {
     clearMember()
     clearVoucher()
     clearWaiver()
+    resetGroupMode()
     loadVisitors()
     api('/members/vouchers/active').then(vRes => {
       if (vRes?.success && Array.isArray(vRes.data)) availableVouchers.value = vRes.data
@@ -1650,9 +1951,12 @@ function scrollToCart() {
 
 watch([cart, member, appliedVoucher, paymentMethod, showPayment], broadcastCart, { deep: true })
 
-onMounted(() => {
+onMounted(async () => {
   if ('BroadcastChannel' in window) channel = new BroadcastChannel('pos_customer_display')
-  loadAll()
+  await loadAll()
+  if (route.query.booking) {
+    await lookupBooking(String(route.query.booking))
+  }
   api('/admin/runtime-config')
     .then(res => {
       if (res.success && res.data?.payment_qris_mode) {

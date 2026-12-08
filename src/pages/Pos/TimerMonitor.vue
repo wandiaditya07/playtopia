@@ -13,7 +13,7 @@
       <!-- Status Counters -->
       <div class="tm-counters">
         <div class="tm-counter-box total">
-          <span class="tm-counter-val">{{ activeVisitors.length }}</span>
+          <span class="tm-counter-val">{{ totalActiveHeadcount }}</span>
           <span class="tm-counter-lbl">Anak Bermain</span>
         </div>
         <div class="tm-counter-box safe">
@@ -129,6 +129,15 @@
             {{ v.visitor_name }}
           </div>
 
+          <div v-if="v.is_group_row && v.group_summary" class="mb-1">
+            <span class="badge bg-info text-dark" style="font-size: 11px;">
+              ROMBONGAN &bull; Di Dalam: {{ v.group_summary.inside_count }}/{{ v.group_summary.total_quota }}
+              <template v-if="v.group_summary.pass_mode === 'MASTER_QR'">
+                (Sisa Kuota: {{ v.group_summary.remaining_quota }})
+              </template>
+            </span>
+          </div>
+
           <div class="tm-package-name">
             {{ v.package_name }}
           </div>
@@ -192,7 +201,11 @@
               <span class="tm-foot-lbl">Selesai:</span>
               <strong class="tm-foot-val">{{ v.is_open_play ? 'Tutup' : (v.expiry_time ? fmtClock(v.expiry_time) : '-') }}</strong>
             </div>
-            <div>
+            <div v-if="v.is_group_row && v.group_summary">
+              <span class="tm-foot-lbl">Masuk:</span>
+              <strong class="tm-foot-val">{{ v.group_summary.entered_count }}/{{ v.group_summary.total_quota }}</strong>
+            </div>
+            <div v-else>
               <span class="tm-foot-lbl">Toilet:</span>
               <strong class="tm-foot-val">{{ v.reentry_count || 0 }}/{{ v.max_reentry ?? 2 }}</strong>
             </div>
@@ -226,6 +239,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import logoUrl from '@/assets/playtopia-logo.png'
 import { api } from '@/utils/posApi'
+import { aggregateGroupRows } from '@/utils/groupVisitors'
 
 const visitors = ref([])
 const loading = ref(true)
@@ -293,7 +307,10 @@ const enrichedVisitors = computed(() => {
   })
 })
 
-const activeVisitors = computed(() => enrichedVisitors.value.filter(v => v.status === 'active'))
+const activeVisitors = computed(() => aggregateGroupRows(enrichedVisitors.value.filter(v => v.status === 'active')))
+const totalActiveHeadcount = computed(() =>
+  activeVisitors.value.reduce((sum, v) => sum + (Number(v.active_headcount) || 1), 0)
+)
 const unusedCount = computed(() => enrichedVisitors.value.filter(v => v.status !== 'active').length)
 
 const displayVisitors = computed(() => {

@@ -19,6 +19,7 @@ router.get('/', async (req, res) => {
         p.product_type,
         p.base_price as price,
         p.play_minutes as duration_minutes,
+        p.covers_children,
         p.is_open_play,
         p.max_reentry,
         p.tolerance_minutes,

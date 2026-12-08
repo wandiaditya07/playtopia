@@ -1,6 +1,12 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import { pool } from '../db_mysql.js';
+import { enrichAndFilterSoftDeletes } from '../services/softDelete.js';
+import {
+  createInitialGroupState,
+  parseBookingNotes,
+  buildGroupSummary
+} from '../services/groupPass.js';
 
 const router = express.Router();
 
@@ -41,6 +47,50 @@ router.get('/', async (req, res) => {
   }
 });
 
+// GET /api/v1/transactions/bookings (Lookup active group bookings for Cashier Check-in)
+router.get('/bookings', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const [rawRows] = await pool.query(`
+      SELECT b.*, b.booking_no AS booking_code, b.contact_name AS customer_name, b.contact_phone AS customer_phone,
+             b.event_date AS booking_date, b.pax_count AS guest_count,
+             p.name AS package_name, p.base_price AS package_price, p.sku AS package_sku,
+             p.play_minutes AS duration_minutes, p.is_open_play
+      FROM bookings b
+      LEFT JOIN products p ON b.package_product_id = p.id
+      WHERE b.status IN ('confirmed', 'pending') AND b.order_id IS NULL
+      ORDER BY b.event_date ASC, b.id DESC
+      LIMIT 100
+    `);
+    const activeRows = await enrichAndFilterSoftDeletes('bookings', rawRows, { includeDeleted: false });
+    const mapped = activeRows
+      .map((b) => {
+        const parsed = parseBookingNotes(b.notes);
+        const depositAmount = Number(b.deposit_amount) || 0;
+        const packageFallback = b.package_price ? Number(b.package_price) * Math.max(1, Number(b.pax_count) || 1) : depositAmount;
+        const totalAmount = parsed.totalAmount !== null ? parsed.totalAmount : packageFallback;
+        return {
+          ...b,
+          total_amount: totalAmount,
+          deposit_amount: depositAmount,
+          remaining_amount: Math.max(0, totalAmount - depositAmount),
+          note_text: parsed.noteText
+        };
+      })
+      .filter((b) => {
+        if (!q) return true;
+        return (
+          String(b.booking_code || '').toLowerCase().includes(q) ||
+          String(b.customer_name || '').toLowerCase().includes(q) ||
+          String(b.customer_phone || '').toLowerCase().includes(q)
+        );
+      });
+    res.json({ success: true, data: mapped });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // GET /api/v1/transactions/:invoice
 router.get('/:invoice', async (req, res) => {
   try {
@@ -70,7 +120,9 @@ router.post('/', async (req, res) => {
       member_id = null,
       voucher_id = null,
       voucher_code = null,
-      cash_given
+      cash_given,
+      booking_id = null,
+      group = null
     } = req.body || {};
 
     // Input validation
@@ -81,7 +133,7 @@ router.post('/', async (req, res) => {
       throw new HttpError(400, 'Metode pembayaran tidak valid.');
     }
     for (const item of items) {
-      if (!Number.isInteger(item.product_id) || !Number.isInteger(item.qty) || item.qty < 1 || item.qty > 99) {
+      if (!Number.isInteger(item.product_id) || !Number.isInteger(item.qty) || item.qty < 1 || item.qty > 500) {
         throw new HttpError(400, 'Data item tidak valid (product_id/qty).');
       }
     }
@@ -99,6 +151,32 @@ router.post('/', async (req, res) => {
     }
     const shift_id = shifts[0].id;
 
+    // Optional booking check-in lookup (with DB lock)
+    let booking = null;
+    let bookingDepositRaw = 0;
+    let bookingAgreedTotal = null;
+    if (booking_id) {
+      const bId = Number(booking_id);
+      if (!Number.isInteger(bId)) throw new HttpError(400, 'Booking ID tidak valid.');
+      const [bRows] = await conn.query('SELECT * FROM bookings WHERE id = ? FOR UPDATE', [bId]);
+      if (bRows.length === 0) throw new HttpError(404, 'Booking rombongan tidak ditemukan.');
+      booking = bRows[0];
+      if (booking.order_id || String(booking.status || '').toLowerCase() === 'completed') {
+        throw new HttpError(409, `Booking ${booking.booking_no} sudah pernah di-check-in.`);
+      }
+      if (String(booking.status || '').toLowerCase() === 'cancelled') {
+        throw new HttpError(409, `Booking ${booking.booking_no} sudah dibatalkan.`);
+      }
+      const parsedBooking = parseBookingNotes(booking.notes);
+      bookingDepositRaw = Math.max(0, Number(booking.deposit_amount) || 0);
+      bookingAgreedTotal = parsedBooking.totalAmount;
+    }
+
+    const groupParentName = String(group?.parent_name || booking?.contact_name || '').trim();
+    const isGroupOrder = Boolean(booking || (group && groupParentName));
+    const groupPassMode = group?.pass_mode === 'INDIVIDUAL_TICKETS' ? 'INDIVIDUAL_TICKETS' : 'MASTER_QR';
+    const requestedGroupQuota = Number(group?.total_quota || booking?.pax_count || 0);
+
     // Product lookup
     const ids = [...new Set(items.map(i => i.product_id))];
     const [productRows] = await conn.query(
@@ -109,20 +187,29 @@ router.post('/', async (req, res) => {
       throw new HttpError(400, 'Ada produk yang tidak ditemukan atau sudah tidak aktif.');
     }
 
-    let subtotal = 0;
+    let rawSubtotal = 0;
     let playgroundSubtotal = 0;
     let cafeSubtotal = 0;
+    let assignedBookingPackageLine = false;
     const lines = items.map(item => {
       const p = productMap.get(item.product_id);
-      const lineSub = p.base_price * item.qty;
-      subtotal += lineSub;
+      const isTicketLike = p.product_type === 'ticket' || p.product_type === 'package';
+      let unitPrice = Number(p.base_price) || 0;
+      if (booking && isTicketLike && !assignedBookingPackageLine && bookingAgreedTotal !== null && bookingAgreedTotal >= 0) {
+        unitPrice = Number((bookingAgreedTotal / item.qty).toFixed(2));
+        assignedBookingPackageLine = true;
+      }
+      const lineSub = Math.round(unitPrice * item.qty);
+      rawSubtotal += lineSub;
       if (p.product_type === 'fnb') {
         cafeSubtotal += lineSub;
       } else {
         playgroundSubtotal += lineSub;
       }
-      return { item, product: p };
+      return { item, product: p, unitPrice, lineSub };
     });
+
+    const subtotal = rawSubtotal;
 
     // Member & discount (Poin 4: Diskon 20% Tiket Masuk Playground & 10% Menu Cafe, Expired 3 Bulan)
     let member = null;
@@ -189,8 +276,11 @@ router.post('/', async (req, res) => {
     }
 
     const discount = memberDiscount + voucherDiscount;
-    const total = Math.max(0, subtotal - discount);
-    if (subtotal <= 0) throw new HttpError(400, 'Total transaksi harus lebih dari 0.');
+    const totalAfterDiscount = Math.max(0, rawSubtotal - discount);
+    const depositApplied = booking ? Math.min(totalAfterDiscount, bookingDepositRaw) : 0;
+    const orderSubtotal = Math.max(0, rawSubtotal - depositApplied);
+    const total = Math.max(0, orderSubtotal - discount);
+    if (rawSubtotal <= 0 && !booking) throw new HttpError(400, 'Total transaksi harus lebih dari 0.');
 
     // Payment processing
     let method = 'cash';
@@ -207,7 +297,7 @@ router.post('/', async (req, res) => {
     const cleanLast4 = String(card_last4 || '').replace(/\D/g, '').slice(-4) || null;
 
     if (payment_method === 'CASH') {
-      cashReceived = Number(cash_given);
+      cashReceived = cash_given === undefined || cash_given === null ? (total === 0 ? 0 : NaN) : Number(cash_given);
       if (!Number.isFinite(cashReceived) || cashReceived < total) {
         throw new HttpError(400, 'Uang diterima kurang dari total tagihan.');
       }
@@ -236,13 +326,16 @@ router.post('/', async (req, res) => {
     }
 
     // Save order
+    const resolvedCustomerName = isGroupOrder
+      ? groupParentName
+      : (member ? member.name : (String(customer_name || '').trim() || 'Pengunjung Umum'));
     const [orderRes] = await conn.query(`
       INSERT INTO orders (order_no, outlet_id, shift_id, cashier_id, member_id, voucher_id, source, status, customer_name,
                           subtotal, member_discount, voucher_discount, tax_amount, total, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, 'pos', 'paid', ?, ?, ?, ?, 0, ?, NOW(), NOW())
     `, [order_no, outlet_id, shift_id, req.user.id, member ? member.id : null, voucher ? voucher.id : null,
-        member ? member.name : (String(customer_name || '').trim() || 'Pengunjung Umum'),
-        subtotal, memberDiscount, voucherDiscount, total]);
+        resolvedCustomerName,
+        orderSubtotal, memberDiscount, voucherDiscount, total]);
     const order_id = orderRes.insertId;
 
     if (voucher) {
@@ -252,26 +345,106 @@ router.post('/', async (req, res) => {
       );
     }
 
-    await conn.query(`
-      INSERT INTO payments (order_id, method, source, status, amount, cash_received, change_amount,
-                            card_last4, approval_code, midtrans_order_id, paid_at, created_by, confirmed_by, created_at, updated_at)
-      VALUES (?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, NOW(), ?, ?, NOW(), NOW())
-    `, [order_id, method, source, total, cashReceived, changeAmount, cardLast4, approvalCode, midtransOrderId, req.user.id, req.user.id]);
+    if (total > 0) {
+      await conn.query(`
+        INSERT INTO payments (order_id, method, source, status, amount, cash_received, change_amount,
+                              card_last4, approval_code, midtrans_order_id, paid_at, created_by, confirmed_by, created_at, updated_at)
+        VALUES (?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, NOW(), ?, ?, NOW(), NOW())
+      `, [order_id, method, source, total, cashReceived, changeAmount, cardLast4, approvalCode, midtransOrderId, req.user.id, req.user.id]);
+    }
 
     // Order items & tickets
     const datePart = new Date().toISOString().slice(5, 10).replace('-', '');
     const generatedTickets = [];
     const ticketVisitorsMap = {};
+    let groupState = null;
+    let issuedGroupPass = false;
 
-    for (const { item, product } of lines) {
+    const totalTicketUnitsInCart = lines
+      .filter(({ product }) => product.product_type === 'ticket' || product.product_type === 'package')
+      .reduce((acc, { item, product }) => acc + (item.qty * Math.max(product.covers_children || 1, 1)), 0);
+    const resolvedGroupQuota = Math.max(1, requestedGroupQuota || totalTicketUnitsInCart || 1);
+
+    for (const { item, product, unitPrice } of lines) {
       const linePct = member ? (product.product_type === 'fnb' ? MEMBER_CAFE_DISCOUNT_PCT : MEMBER_PLAYGROUND_DISCOUNT_PCT) : 0;
-      const lineDiscount = member ? Math.round((product.base_price * item.qty * linePct) / 100) : 0;
+      const lineDiscount = member ? Math.round((unitPrice * item.qty * linePct) / 100) : 0;
       const [itemRes] = await conn.query(`
         INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, line_discount, created_at)
         VALUES (?, ?, ?, ?, ?, ?, NOW())
-      `, [order_id, product.id, product.name, product.base_price, item.qty, lineDiscount]);
+      `, [order_id, product.id, product.name, unitPrice, item.qty, lineDiscount]);
 
       if (product.product_type === 'ticket' || product.product_type === 'package') {
+        if (isGroupOrder && !issuedGroupPass) {
+          issuedGroupPass = true;
+          if (groupPassMode === 'MASTER_QR') {
+            const ticket_code = `GRP-${datePart}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+            ticketVisitorsMap[ticket_code] = groupParentName;
+            groupState = createInitialGroupState({
+              parentName: groupParentName,
+              totalQuota: resolvedGroupQuota,
+              passMode: 'MASTER_QR',
+              bookingId: booking?.id || null,
+              bookingCode: booking?.booking_no || null,
+              depositApplied,
+              masterTicketCode: ticket_code
+            });
+
+            await conn.query(`
+              INSERT INTO tickets (ticket_code, order_id, order_item_id, outlet_id, product_id, member_id, status, valid_date,
+                                   play_minutes, tolerance_minutes, max_reentry, reentries_used, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, 'unused', CURDATE(), ?, ?, ?, 0, NOW(), NOW())
+            `, [ticket_code, order_id, itemRes.insertId, outlet_id, product.id, member ? member.id : null,
+                product.play_minutes || null, product.tolerance_minutes ?? 10, product.max_reentry ?? 2]);
+
+            generatedTickets.push({
+              ticket_code,
+              qr_token: ticket_code,
+              visitor_name: `${groupParentName} (Kuota 1-${resolvedGroupQuota})`,
+              package_name: product.name,
+              duration_minutes: product.play_minutes,
+              grace_period_minutes: product.tolerance_minutes ?? 10,
+              max_reentry: product.max_reentry ?? 2,
+              is_group_master: true,
+              total_quota: resolvedGroupQuota
+            });
+          } else {
+            groupState = createInitialGroupState({
+              parentName: groupParentName,
+              totalQuota: resolvedGroupQuota,
+              passMode: 'INDIVIDUAL_TICKETS',
+              bookingId: booking?.id || null,
+              bookingCode: booking?.booking_no || null,
+              depositApplied,
+              masterTicketCode: null
+            });
+            const names = Array.isArray(item.visitor_names) ? item.visitor_names : [];
+            for (let i = 0; i < resolvedGroupQuota; i++) {
+              const ticket_code = `TCK-${datePart}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+              const rawName = String(names[i] || '').trim();
+              const finalVisitorName = rawName || `${groupParentName} #${i + 1}`;
+              ticketVisitorsMap[ticket_code] = finalVisitorName;
+
+              await conn.query(`
+                INSERT INTO tickets (ticket_code, order_id, order_item_id, outlet_id, product_id, member_id, status, valid_date,
+                                     play_minutes, tolerance_minutes, max_reentry, reentries_used, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'unused', CURDATE(), ?, ?, ?, 0, NOW(), NOW())
+              `, [ticket_code, order_id, itemRes.insertId, outlet_id, product.id, member ? member.id : null,
+                  product.play_minutes || null, product.tolerance_minutes ?? 10, product.max_reentry ?? 2]);
+
+              generatedTickets.push({
+                ticket_code,
+                qr_token: ticket_code,
+                visitor_name: finalVisitorName,
+                package_name: product.name,
+                duration_minutes: product.play_minutes,
+                grace_period_minutes: product.tolerance_minutes ?? 10,
+                max_reentry: product.max_reentry ?? 2
+              });
+            }
+          }
+          continue;
+        }
+
         const perUnit = Math.max(product.covers_children || 1, 1);
         const totalTickets = item.qty * perUnit;
         const names = Array.isArray(item.visitor_names) ? item.visitor_names : [];
@@ -305,10 +478,20 @@ router.post('/', async (req, res) => {
       }
     }
 
-    if (Object.keys(ticketVisitorsMap).length > 0) {
+    if (booking) {
+      await conn.query(
+        "UPDATE bookings SET order_id = ?, status = 'completed', updated_at = NOW() WHERE id = ?",
+        [order_id, booking.id]
+      );
+    }
+
+    if (Object.keys(ticketVisitorsMap).length > 0 || groupState) {
+      const notesPayload = {};
+      if (Object.keys(ticketVisitorsMap).length > 0) notesPayload.ticket_visitors = ticketVisitorsMap;
+      if (groupState) notesPayload.group = groupState;
       await conn.query(
         'UPDATE orders SET notes = ? WHERE id = ?',
-        [JSON.stringify({ ticket_visitors: ticketVisitorsMap }), order_id]
+        [JSON.stringify(notesPayload), order_id]
       );
     }
 
@@ -327,13 +510,16 @@ router.post('/', async (req, res) => {
         member_cafe_discount: memberCafeDiscount,
         voucher_discount: voucherDiscount,
         voucher_code: voucher ? voucher.code : null,
+        deposit_applied: depositApplied,
+        booking_code: booking ? booking.booking_no : null,
         total_amount: total,
         cash_received: cashReceived,
         change_amount: changeAmount,
         payment_method,
         payment_status: 'PAID',
-        items: lines.map(({ item, product }) => ({
-          name: product.name, qty: item.qty, price: product.base_price, category: product.product_type
+        group_info: buildGroupSummary(groupState),
+        items: lines.map(({ item, product, unitPrice }) => ({
+          name: product.name, qty: item.qty, price: unitPrice, category: product.product_type
         })),
         tickets: generatedTickets
       }

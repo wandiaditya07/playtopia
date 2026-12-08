@@ -181,20 +181,26 @@
                     :key="t.id"
                     :value="t.id"
                   >
-                    {{ t.ticket_code }} — {{ t.visitor_name }} ({{ t.package_name }})
+                    {{ t.ticket_code }} — {{ t.visitor_name }}{{ t.group_info?.pass_mode === 'MASTER_QR' ? ` [ROMBONGAN ${t.group_info.entered_count}/${t.group_info.total_quota} masuk, Di dalam: ${t.group_info.inside_count}]` : '' }} ({{ t.package_name }})
                   </option>
                 </select>
               </div>
 
               <!-- Selected Ticket Meta -->
-              <div v-if="currentTicket" class="pt-ticket-summary d-flex justify-content-between align-items-center">
+              <div v-if="currentTicket" class="pt-ticket-summary d-flex flex-wrap justify-content-between align-items-center gap-2">
                 <div>
                   <div class="fw-semibold text-dark" style="font-size: 13px;">{{ currentTicket.visitor_name }}</div>
                   <div class="text-muted" style="font-size: 11.5px;">{{ currentTicket.package_name }}</div>
+                  <div v-if="currentTicket.group_info?.pass_mode === 'MASTER_QR'" class="font-monospace mt-1" style="font-size: 11px; color: #0369a1;">
+                    Kuota: {{ currentTicket.group_info.entered_count }}/{{ currentTicket.group_info.total_quota }} Masuk &middot;
+                    Di Dalam: {{ currentTicket.group_info.inside_count }} &middot;
+                    Toilet: {{ currentTicket.group_info.toilet_out_count }} &middot;
+                    Sisa: {{ currentTicket.group_info.remaining_quota }}
+                  </div>
                 </div>
                 <div class="d-flex align-items-center gap-3" style="font-size: 12px;">
-                  <span class="text-muted">Re-entry: <strong class="text-dark">{{ currentTicket.reentry_count || 0 }}/{{ currentTicket.max_reentry || 2 }}</strong></span>
-                  <span class="pt-tag">{{ currentTicket.status || 'ACTIVE' }}</span>
+                  <span v-if="currentTicket.group_info?.pass_mode !== 'MASTER_QR'" class="text-muted">Re-entry: <strong class="text-dark">{{ currentTicket.reentry_count || 0 }}/{{ currentTicket.max_reentry || 2 }}</strong></span>
+                  <span class="pt-tag">{{ currentTicket.group_info?.pass_mode === 'MASTER_QR' ? `ROMBONGAN (${currentTicket.group_info.total_quota} PAX)` : (currentTicket.status || 'ACTIVE') }}</span>
                 </div>
               </div>
 

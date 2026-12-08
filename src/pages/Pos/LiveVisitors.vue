@@ -56,8 +56,8 @@
         <div class="pt-stat-card">
           <div class="text-muted fw-medium" style="font-size: 12px;">Total Pengunjung Aktif</div>
           <div class="d-flex align-items-baseline justify-content-between mt-1">
-            <span class="pt-stat-val text-dark">{{ visitors.length }}</span>
-            <span class="pt-tag">Di Dalam Area</span>
+            <span class="pt-stat-val text-dark">{{ totalActiveHeadcount }}</span>
+            <span class="pt-tag">Di Dalam Area ({{ visitors.length }} Tiket/Grup)</span>
           </div>
         </div>
       </div>
@@ -166,7 +166,25 @@
                 <div class="font-monospace fw-semibold text-dark">{{ v.ticket_code }}</div>
                 <div v-if="v.rfid_uid" class="text-muted font-monospace" style="font-size: 11px;">RFID: {{ v.rfid_uid }}</div>
               </td>
-              <td class="fw-medium text-dark">{{ v.visitor_name }}</td>
+              <td>
+                <div class="d-flex align-items-center flex-wrap gap-1">
+                  <span class="fw-medium text-dark">{{ v.visitor_name }}</span>
+                  <span v-if="v.is_group_row" class="badge bg-info-subtle text-info border border-info-subtle" style="font-size: 10px;">
+                    ROMBONGAN &bull; {{ v.group_summary?.total_quota }} PAX
+                  </span>
+                </div>
+                <div v-if="v.is_group_row && v.group_summary" class="text-muted mt-1 font-monospace" style="font-size: 11px;">
+                  Di Dalam: <strong class="text-dark">{{ v.group_summary.inside_count }}</strong>
+                  &middot; Masuk: {{ v.group_summary.entered_count }}/{{ v.group_summary.total_quota }}
+                  <template v-if="v.group_summary.pass_mode === 'MASTER_QR'">
+                    &middot; Keluar: {{ v.group_summary.exited_count }}
+                    <template v-if="v.group_summary.toilet_out_count > 0">
+                      &middot; Toilet: {{ v.group_summary.toilet_out_count }}
+                    </template>
+                  </template>
+                  &middot; Sisa Kuota: <strong>{{ v.group_summary.remaining_quota }}</strong>
+                </div>
+              </td>
               <td>
                 <span class="pt-tag">{{ v.package_name }}</span>
               </td>
@@ -184,14 +202,34 @@
                   class="pt-status-badge"
                   :class="v.is_overtime ? 'denied' : v.remaining_minutes <= 15 ? 'warning' : 'allowed'"
                 >
-                  {{ v.is_overtime ? `Overtime ${v.calculated_overtime_minutes} mnt` : (v.remaining_minutes <= 15 && !v.is_open_play ? `⚠️ Sisa ${v.remaining_minutes} mnt (-15m)` : `Sisa ${v.remaining_minutes} mnt`) }}
+                  {{
+                    v.is_overtime
+                      ? (v.is_group_row && v.group_summary?.pass_mode === 'MASTER_QR'
+                        ? `Overtime ${v.calculated_overtime_minutes} mnt (${v.group_summary.unpaid_inside_count} org)`
+                        : `Overtime ${v.calculated_overtime_minutes} mnt`)
+                      : (v.remaining_minutes <= 15 && !v.is_open_play
+                        ? `⚠️ Sisa ${v.remaining_minutes} mnt (-15m)`
+                        : `Sisa ${v.remaining_minutes} mnt`)
+                  }}
                 </span>
               </td>
               <td>
-                <span class="pt-tag font-monospace">{{ v.reentry_count }}/{{ v.max_reentry }}</span>
+                <span v-if="v.is_group_row" class="pt-tag font-monospace">
+                  {{ v.group_summary?.inside_count || 0 }}/{{ v.group_summary?.total_quota || 1 }}
+                </span>
+                <span v-else class="pt-tag font-monospace">{{ v.reentry_count }}/{{ v.max_reentry }}</span>
               </td>
               <td class="text-end">
-                <div class="d-inline-flex align-items-center gap-1">
+                <div class="d-inline-flex align-items-center flex-wrap justify-content-end gap-1">
+                  <button
+                    v-if="v.is_group_row"
+                    type="button"
+                    class="pt-btn-outline"
+                    style="padding: 4px 10px; font-size: 12px;"
+                    @click="openGroupDetailModal(v)"
+                  >
+                    Detail Slot (1–{{ v.group_summary?.total_quota }})
+                  </button>
                   <button
                     v-if="v.is_overtime && v.overtime_paid !== 1"
                     type="button"
@@ -201,14 +239,18 @@
                     Bayar Overtime ({{ rupiah(v.overtime_fee || v.ticket_price || 50000) }})
                   </button>
                   <button
-                    v-else
+                    v-else-if="!v.is_group_row || (v.group_summary?.pass_mode === 'MASTER_QR' && v.group_summary?.inside_count > 0)"
                     type="button"
                     class="pt-btn-outline"
                     style="padding: 4px 10px; font-size: 12px;"
                     title="Scan Keluar Gate (Selesai & Pindah ke Logs)"
                     @click="triggerGateExitNow(v)"
                   >
-                    {{ v.overtime_paid === 1 ? '✓ Scan Out Gate' : 'Out Gate' }}
+                    {{
+                      v.is_group_row && v.group_summary?.pass_mode === 'MASTER_QR'
+                        ? '-1 Out Gate'
+                        : (v.overtime_paid === 1 ? '✓ Scan Out Gate' : 'Out Gate')
+                    }}
                   </button>
                 </div>
               </td>
@@ -251,8 +293,34 @@
               <span class="text-muted">Durasi Overtime (Lewat Toleransi 10 Mnt)</span>
               <span class="pt-status-badge denied">{{ selectedTicket.calculated_overtime_minutes }} Menit</span>
             </div>
+            <div v-if="selectedTicket.is_group_row && selectedTicket.group_summary?.pass_mode === 'MASTER_QR'" class="mb-2 pt-2 border-top">
+              <label class="form-label small fw-semibold text-secondary mb-1">
+                Jumlah Peserta Rombongan yang Dilunasi ({{ selectedTicket.group_summary.unpaid_inside_count }} org belum lunas di dalam)
+              </label>
+              <div class="d-flex gap-2 align-items-center">
+                <input
+                  v-model.number="overtimePayPax"
+                  type="number"
+                  min="1"
+                  :max="Math.max(1, selectedTicket.group_summary.unpaid_inside_count)"
+                  class="form-control form-control-sm text-center fw-bold"
+                  style="width: 85px;"
+                  @change="syncCashToOvertimeAmount"
+                >
+                <button
+                  type="button"
+                  class="pt-btn-outline"
+                  style="padding: 4px 10px; font-size: 12px;"
+                  @click="overtimePayPax = Math.max(1, selectedTicket.group_summary.unpaid_inside_count); syncCashToOvertimeAmount()"
+                >
+                  Semua Di Dalam ({{ selectedTicket.group_summary.unpaid_inside_count }} Org)
+                </button>
+              </div>
+            </div>
             <div class="d-flex justify-content-between border-top pt-2 align-items-center">
-              <span class="fw-semibold text-dark">Total Charge (Harga 1 Tiket / Jam)</span>
+              <span class="fw-semibold text-dark">
+                Total Charge ({{ selectedTicket.is_group_row ? `${overtimePayPax} Org x ${rupiah(unitOvertimeAmount)}` : 'Harga 1 Tiket / Jam' }})
+              </span>
               <span class="fw-bold text-danger" style="font-size: 16px;">{{ rupiah(overtimeAmount) }}</span>
             </div>
           </div>
@@ -336,6 +404,136 @@
         </div>
       </div>
     </div>
+
+    <!-- Modal Detail Slot Rombongan (1..N) -->
+    <div v-if="groupDetailModal" class="pt-modal-backdrop" @click.self="groupDetailModal = null">
+      <div class="pt-panel" style="max-width: 780px; width: 100%; max-height: 90vh; display: flex; flex-direction: column;">
+        <div class="pt-panel-header d-flex justify-content-between align-items-center">
+          <div>
+            <span class="fw-semibold text-dark">Detail Kuota Rombongan: {{ groupDetailModal.visitor_name }}</span>
+            <span class="badge bg-info-subtle text-info ms-2 font-monospace">
+              {{ groupDetailModal.group_summary?.pass_mode === 'MASTER_QR' ? '1 QR Induk' : 'QR Bernomor' }} &bull; {{ groupDetailModal.group_summary?.total_quota }} Pax
+            </span>
+          </div>
+          <button type="button" class="btn-close btn-sm" @click="groupDetailModal = null" />
+        </div>
+
+        <div class="p-3 overflow-y-auto">
+          <div class="row g-2 mb-3 text-center" style="font-size: 12px;">
+            <div class="col-6 col-sm-3">
+              <div class="p-2 rounded border bg-light">
+                <div class="text-muted">Total Kuota</div>
+                <strong class="fs-6 text-dark">{{ groupDetailModal.group_summary?.total_quota || 0 }}</strong>
+              </div>
+            </div>
+            <div class="col-6 col-sm-3">
+              <div class="p-2 rounded border bg-light">
+                <div class="text-muted">Masuk / Terpakai</div>
+                <strong class="fs-6 text-primary">{{ groupDetailModal.group_summary?.entered_count || 0 }}</strong>
+              </div>
+            </div>
+            <div class="col-6 col-sm-3">
+              <div class="p-2 rounded border bg-light">
+                <div class="text-muted">Sedang Di Dalam</div>
+                <strong class="fs-6 text-success">{{ groupDetailModal.group_summary?.inside_count || 0 }}</strong>
+              </div>
+            </div>
+            <div class="col-6 col-sm-3">
+              <div class="p-2 rounded border bg-light">
+                <div class="text-muted">Sisa Kuota Masuk</div>
+                <strong class="fs-6 text-dark">{{ groupDetailModal.group_summary?.remaining_quota || 0 }}</strong>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="groupDetailModal.group_summary?.pass_mode === 'MASTER_QR'" class="table-responsive border rounded">
+            <table class="table table-sm pt-table align-middle mb-0">
+              <thead>
+                <tr>
+                  <th style="width: 70px;">No.</th>
+                  <th>Label Peserta</th>
+                  <th>Status</th>
+                  <th>Jam Masuk</th>
+                  <th>Jam Keluar</th>
+                  <th>Toilet</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in groupDetailModal.group_summary?.slots || []" :key="s.slot">
+                  <td class="font-monospace fw-semibold">#{{ s.slot }}</td>
+                  <td class="fw-medium text-dark">{{ s.label }}</td>
+                  <td>
+                    <span
+                      class="pt-status-badge"
+                      :class="s.status === 'inside' ? 'allowed' : s.status === 'toilet' ? 'warning' : ''"
+                    >
+                      {{
+                        s.status === 'inside'
+                          ? 'Di Dalam'
+                          : s.status === 'toilet'
+                            ? 'Ke Toilet'
+                            : s.status === 'completed'
+                              ? 'Sudah Keluar'
+                              : 'Belum Masuk'
+                      }}
+                    </span>
+                  </td>
+                  <td class="font-monospace text-muted">{{ s.first_in_at ? fmtTime(s.first_in_at) : '-' }}</td>
+                  <td class="font-monospace text-muted">{{ s.last_out_at ? fmtTime(s.last_out_at) : '-' }}</td>
+                  <td class="font-monospace">{{ s.reentries_used || 0 }}x</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-else class="table-responsive border rounded">
+            <table class="table table-sm pt-table align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Kode QR</th>
+                  <th>Nama Slot</th>
+                  <th>Jam Masuk</th>
+                  <th>Status</th>
+                  <th class="text-end">Tindakan</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="c in groupDetailModal.child_tickets || []" :key="c.id">
+                  <td class="font-monospace fw-semibold">{{ c.ticket_code }}</td>
+                  <td>{{ c.visitor_name }}</td>
+                  <td class="font-monospace text-muted">{{ c.start_time ? fmtTime(c.start_time) : 'Belum Scan' }}</td>
+                  <td>
+                    <span class="pt-status-badge" :class="c.is_overtime && c.overtime_paid !== 1 ? 'denied' : 'allowed'">
+                      {{ c.is_overtime && c.overtime_paid !== 1 ? `Overtime ${c.calculated_overtime_minutes} mnt` : `Sisa ${c.remaining_minutes} mnt` }}
+                    </span>
+                  </td>
+                  <td class="text-end">
+                    <button
+                      v-if="c.is_overtime && c.overtime_paid !== 1"
+                      type="button"
+                      class="pt-btn-danger"
+                      style="padding: 3px 8px; font-size: 11px;"
+                      @click="groupDetailModal = null; openOvertimeModal(c)"
+                    >
+                      Bayar OT
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      class="pt-btn-outline"
+                      style="padding: 3px 8px; font-size: 11px;"
+                      @click="triggerGateExitNow(c)"
+                    >
+                      Out Gate
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -344,11 +542,13 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api } from '@/utils/posApi'
 import { rupiah, fmtTime } from '@/utils/format'
 import { useDataTable } from '@/composables/useDataTable'
+import { aggregateGroupRows } from '@/utils/groupVisitors'
 import PtTableControls from '@/components/PosLayout/PtTableControls.vue'
 import PtPagination from '@/components/PosLayout/PtPagination.vue'
 import PtSortTh from '@/components/PosLayout/PtSortTh.vue'
 
 const visitors = ref([])
+const groupDetailModal = ref(null)
 const visitorsDt = useDataTable(visitors, {
   defaultSortKey: 'remaining_minutes',
   defaultSortDir: 'asc',
@@ -362,6 +562,7 @@ const feedbackType = ref('success')
 const selectedTicket = ref(null)
 const payMethod = ref('cash')
 const cashReceived = ref(0)
+const overtimePayPax = ref(1)
 
 let pollTimer = null
 
@@ -370,7 +571,11 @@ async function fetchVisitors() {
   try {
     const res = await api('/gate/active-tickets')
     if (res.success && Array.isArray(res.data)) {
-      visitors.value = res.data
+      visitors.value = aggregateGroupRows(res.data)
+      if (groupDetailModal.value) {
+        const refreshed = visitors.value.find(v => v.id === groupDetailModal.value.id || v.order_id === groupDetailModal.value.order_id)
+        if (refreshed) groupDetailModal.value = refreshed
+      }
     }
   } catch (err) {
     console.error('Fetch active visitors error:', err)
@@ -379,12 +584,22 @@ async function fetchVisitors() {
   }
 }
 
+const totalActiveHeadcount = computed(() =>
+  visitors.value.reduce((sum, v) => sum + (Number(v.active_headcount) || 1), 0)
+)
 const overtimeVisitors = computed(() => visitors.value.filter(v => v.is_overtime && v.overtime_paid !== 1))
 const warningVisitors = computed(() => visitors.value.filter(v => !v.is_overtime && !v.is_open_play && v.remaining_minutes <= 15))
 const safeVisitors = computed(() => visitors.value.filter(v => !v.is_overtime || v.overtime_paid === 1))
 
-const overtimeAmount = computed(() => {
+const unitOvertimeAmount = computed(() => {
   return Number(selectedTicket.value?.overtime_fee) || Number(selectedTicket.value?.ticket_price) || 50000
+})
+
+const overtimeAmount = computed(() => {
+  const pax = selectedTicket.value?.is_group_row && selectedTicket.value?.group_summary?.pass_mode === 'MASTER_QR'
+    ? Math.max(1, Number(overtimePayPax.value) || 1)
+    : 1
+  return unitOvertimeAmount.value * pax
 })
 
 const isPayDisabled = computed(() => {
@@ -396,9 +611,20 @@ const isPayDisabled = computed(() => {
   return false
 })
 
+function openGroupDetailModal(v) {
+  groupDetailModal.value = v
+}
+
+function syncCashToOvertimeAmount() {
+  if (payMethod.value === 'cash') {
+    cashReceived.value = overtimeAmount.value
+  }
+}
+
 function openOvertimeModal(ticket) {
   selectedTicket.value = ticket
   payMethod.value = 'cash'
+  overtimePayPax.value = 1
   cashReceived.value = Number(ticket.overtime_fee) || Number(ticket.ticket_price) || 50000
 }
 
@@ -415,7 +641,7 @@ async function triggerGateExitNow(ticket) {
     })
     if (res.action === 'OPEN_GATE') {
       feedbackType.value = 'success'
-      feedbackMsg.value = `${ticket.visitor_name} (${ticket.ticket_code}) telah keluar gate (OUT) dan dipindahkan ke Riwayat/Logs.`
+      feedbackMsg.value = res.message || `${ticket.visitor_name} (${ticket.ticket_code}) telah keluar gate (OUT) dan dipindahkan ke Riwayat/Logs.`
       await fetchVisitors()
     } else {
       feedbackType.value = 'danger'
@@ -437,18 +663,20 @@ async function submitOvertimePayment() {
   if (isPayDisabled.value) return
   submittingPayment.value = true
   try {
+    const isMasterGroup = selectedTicket.value.is_group_row && selectedTicket.value.group_summary?.pass_mode === 'MASTER_QR'
     const res = await api('/gate/pay-overtime', {
       method: 'POST',
       body: {
         ticket_id: selectedTicket.value.id,
         payment_method: payMethod.value,
-        cash_received: payMethod.value === 'cash' ? Number(cashReceived.value) : overtimeAmount.value
+        cash_received: payMethod.value === 'cash' ? Number(cashReceived.value) : overtimeAmount.value,
+        ...(isMasterGroup ? { pay_pax: Math.max(1, Number(overtimePayPax.value) || 1) } : {})
       }
     })
 
     if (res.success) {
       feedbackType.value = 'success'
-      feedbackMsg.value = `Pembayaran overtime sebesar ${rupiah(overtimeAmount.value)} untuk ${selectedTicket.value.visitor_name} berhasil dicatat.`
+      feedbackMsg.value = res.message || `Pembayaran overtime sebesar ${rupiah(overtimeAmount.value)} untuk ${selectedTicket.value.visitor_name} berhasil dicatat.`
       closeOvertimeModal()
       await fetchVisitors()
     } else {
