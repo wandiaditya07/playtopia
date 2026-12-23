@@ -93,9 +93,25 @@
           </button>
         </form>
 
+        <!-- Demo Accounts (shown only in static demo mode) -->
+        <div v-if="isDemoMode" class="demo-accounts-row">
+          <div class="demo-accounts-label">Akun Demo</div>
+          <div class="demo-accounts-grid">
+            <button type="button" class="demo-acct-pill" @click="fillDemo('admin@playtopia.id', 'admin123')">
+              <strong>Admin</strong><span>admin123</span>
+            </button>
+            <button type="button" class="demo-acct-pill" @click="fillDemo('kasir@playtopia.id', 'kasir123')">
+              <strong>Kasir</strong><span>kasir123</span>
+            </button>
+            <button type="button" class="demo-acct-pill" @click="fillDemo('owner@playtopia.id', 'owner123')">
+              <strong>Owner</strong><span>owner123</span>
+            </button>
+          </div>
+        </div>
+
         <!-- Footer Link -->
         <div class="login-footer-link">
-          <a href="/customer-display" target="_blank">Open Customer Display</a>
+          <router-link to="/customer-display" target="_blank">Open Customer Display</router-link>
         </div>
 
       </div>
@@ -117,6 +133,13 @@ const email = ref('admin@playtopia.id')
 const password = ref('admin123')
 const showPassword = ref(false)
 const errorMessage = ref('')
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true'
+
+function fillDemo(e, p) {
+  email.value = e
+  password.value = p
+  errorMessage.value = ''
+}
 
 const demoRoles = [
   {
@@ -650,6 +673,57 @@ async function submit() {
 .login-footer-link a:hover {
   color: #6366f1;
   text-decoration: underline;
+}
+
+.demo-accounts-row {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.demo-accounts-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  margin-bottom: 8px;
+}
+
+.demo-accounts-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.demo-acct-pill {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.demo-acct-pill:hover {
+  border-color: #6366f1;
+  background: #eef2ff;
+}
+
+.demo-acct-pill strong {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.demo-acct-pill span {
+  font-size: 10px;
+  color: #64748b;
 }
 
 /* ===== Responsive ===== */
